@@ -23,6 +23,12 @@ La prima sessione Compose locale, con l’emulatore software in contesa con la c
 
 Una prova locale dell’artefatto Vulkan ha completato il download e l’installazione di entrambi i comuni e ha rilevato un arresto al primo fotogramma sul dispositivo virtuale Android 11 senza accelerazione hardware. L’Alpha usa la variante ufficiale OpenGL di MapLibre Native 13.8.0. Le catture CI provengono dalla finestra Android dell’app, dopo la verifica di geometrie effettivamente renderizzate. [Variante OpenGL di MapLibre](https://central.sonatype.com/artifact/org.maplibre.gl/android-sdk-opengl/13.8.0)
 
+### Prova stradale senza connessione
+
+La [schermata di Bizzarone con la base stradale offline](screenshots/bizzarone-stradale-offline.png) proviene dall’emulatore Android 11, con rete Wi‑Fi e dati mobili disattivati e senza rete predefinita attiva. Le particelle provengono dal pacchetto installato dall’app. La base stradale è il PMTiles reale generato dal motore di download Kotlin su JVM e poi copiato nell’area privata del dispositivo virtuale. L’asserzione MapLibre ha verificato la presenza di geometrie catastali e stradali renderizzate. La prova copre il rendering Android senza Internet. Il trasferimento dei tasselli OpenFreeMap è stato verificato separatamente su JVM.
+
+Una lettura diagnostica su quell’emulatore software ha registrato **227.071 KiB di PSS** per il processo e **43 fotogrammi su 43 oltre la scadenza** nella finestra osservata. Il campione comprende avvio e transizioni della prova strumentale con QEMU software. Le misure di fluidità, memoria e consumi su telefoni reali restano da eseguire.
+
 ## Roadmap e criteri di collaudo
 
 | Area | Alpha e collaudo successivo |

@@ -130,8 +130,9 @@ class PublishedDownloadTest {
                     val requireRoad = roadCoverage == check.code
                     try {
                         withTimeout(120_000) {
-                            var ready = false
-                            while (!ready) {
+                            var matchingChecks = 0
+                            while (matchingChecks < 2) {
+                                var featuresVisible = false
                                 scenario.onActivity { activity ->
                                     val view = activity.window.decorView.findMapView() ?: return@onActivity
                                     if (mapView == null) {
@@ -147,12 +148,16 @@ class PublishedDownloadTest {
                                     }
                                     val style = nativeMap.style ?: return@onActivity
                                     val viewBounds = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
-                                    val parcelLayers = style.layers.filter { it.id.endsWith("-parcels") }.map { it.id }.toTypedArray()
-                                    ready = frameDrawn && parcelLayers.isNotEmpty() &&
+                                    val parcelLayers = style.layers
+                                        .filter { it.id.endsWith("-parcels") && check.code in it.id }
+                                        .map { it.id }
+                                        .toTypedArray()
+                                    featuresVisible = frameDrawn && parcelLayers.isNotEmpty() &&
                                         nativeMap.queryRenderedFeatures(viewBounds, *parcelLayers).isNotEmpty() &&
                                         (!requireRoad || nativeMap.queryRenderedFeatures(viewBounds, "road-street").isNotEmpty())
                                 }
-                                if (!ready) delay(250)
+                                matchingChecks = if (featuresVisible) matchingChecks + 1 else 0
+                                if (matchingChecks < 2) delay(250)
                             }
                         }
                     } finally {
