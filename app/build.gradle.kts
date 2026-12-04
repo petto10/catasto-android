@@ -57,6 +57,6 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
-    androidTestImplementation("org.maplibre.gl:android-sdk:13.8.0")
+    androidTestImplementation("org.maplibre.gl:android-sdk-opengl:13.8.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

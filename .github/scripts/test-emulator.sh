@@ -6,6 +6,10 @@ report=build/emulator-evidence
 mkdir -p "$report"
 trap 'adb logcat -d -t 3000 > "$report/logcat.txt" || true' EXIT
 
+# Keep Android system ANR dialogs out of app window captures on the test device.
+adb shell settings put global hide_error_dialogs 1
+adb shell wm dismiss-keyguard
+
 cadastre_test=it.catastoitalia.cadastre.test
 adb install -r -t cadastre/build/outputs/apk/androidTest/debug/cadastre-debug-androidTest.apk
 adb shell run-as "$cadastre_test" mkdir -p files

@@ -8,7 +8,7 @@ Su Linux sono stati verificati dimensioni, SHA-256, CRC ZIP, metadati, SQLite, i
 
 ## Compilazione e verifiche su Android
 
-La compilazione debug e Android Lint sono riusciti in locale e in GitHub Actions. I test JVM locali hanno verificato 19 casi, inclusa la prova di rete OpenFreeMap eseguita separatamente. L’APK universale di CI pesa circa 77 MB, è firmato con certificato di debug e non include GeoPackage, indici GPS o PMTiles. Per installarlo, estrarre `app-debug.apk` dallo ZIP prodotto da GitHub Actions.
+La compilazione debug e Android Lint sono riusciti in locale e in GitHub Actions. I test JVM locali hanno verificato 19 casi, inclusa la prova di rete OpenFreeMap eseguita separatamente. L’APK universale di CI è firmato con certificato di debug e non include GeoPackage, indici GPS o PMTiles. Per installarlo, estrarre `app-debug.apk` dallo ZIP prodotto da GitHub Actions.
 
 Gli ambienti di prova sono un emulatore locale Android 11 (API 30, x86_64, QEMU senza accelerazione hardware) e l’emulatore Android 15 (API 35, x86_64) della CI. Le coordinate inviate da un test al dispositivo virtuale servono a verificare il flusso software. La ricezione GNSS, i sensori e le prestazioni sul campo richiedono un dispositivo reale.
 
@@ -20,6 +20,8 @@ La prima prova Android ha rilevato che lo SQLite di sistema dell’emulatore API
 | Android 15 (API 35), GitHub Actions | Tre test sui GeoPackage e sul catalogo. Download anonimo e installazione tramite WorkManager, ricerca, render vettoriale MapLibre e cancellazione selettiva usando Bizzarone e Milano. Due test Compose su avvio, ricerca e avviso GPS. |
 
 La prima sessione Compose locale, con l’emulatore software in contesa con la compilazione, ha superato la navigazione e la ricerca e ha fallito l’asserzione iniziale dell’avviso per mancata acquisizione della gerarchia di test. Le due verifiche Compose sono riuscite su API 35. I report di CI sono collegati nella pull request.
+
+Una prova locale dell’artefatto Vulkan ha completato il download e l’installazione di entrambi i comuni e ha rilevato un arresto al primo fotogramma sul dispositivo virtuale Android 11 senza accelerazione hardware. L’Alpha usa la variante ufficiale OpenGL di MapLibre Native 13.8.0. Le catture CI provengono dalla finestra Android dell’app, dopo la verifica di geometrie effettivamente renderizzate. [Variante OpenGL di MapLibre](https://central.sonatype.com/artifact/org.maplibre.gl/android-sdk-opengl/13.8.0)
 
 ## Roadmap e criteri di collaudo
 

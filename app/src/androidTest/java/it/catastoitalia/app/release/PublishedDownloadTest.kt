@@ -3,6 +3,9 @@ package it.catastoitalia.app.release
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
 import android.view.View
 import android.view.ViewGroup
 import androidx.test.core.app.ActivityScenario
@@ -21,12 +24,15 @@ import it.catastoitalia.packages.DownloadTarget
 import it.catastoitalia.packages.MunicipalityId
 import it.catastoitalia.packages.OfflinePackages
 import java.io.DataInputStream
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -107,7 +113,6 @@ class PublishedDownloadTest {
     }
 
     private suspend fun verifyNativeRendering(context: Context, checks: List<PublishedParcel>, roadCoverage: String?) {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
         val preferences = context.getSharedPreferences("catasto", Context.MODE_PRIVATE)
         val initialSettings = preferences.all
         preferences.edit().putBoolean("benvenuto", true).putBoolean("basi_online", false)
@@ -116,31 +121,44 @@ class PublishedDownloadTest {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 for (check in checks) {
                     var map: MapLibreMap? = null
+                    var mapView: MapView? = null
                     var moved = false
-                    val requireRoad = roadCoverage == check.code
-                    withTimeout(120_000) {
-                        var ready = false
-                        while (!ready) {
-                            scenario.onActivity { activity ->
-                                val view = activity.window.decorView.findMapView() ?: return@onActivity
-                                if (map == null) view.getMapAsync { map = it }
-                                val nativeMap = map ?: return@onActivity
-                                if (!moved && view.width > 0 && view.height > 0) {
-                                    val point = check.coordinate
-                                    nativeMap.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(point.latitude, point.longitude), 17.0))
-                                    moved = true
-                                }
-                                val style = nativeMap.style ?: return@onActivity
-                                val viewBounds = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
-                                val parcelLayers = style.layers.filter { it.id.endsWith("-parcels") }.map { it.id }.toTypedArray()
-                                ready = moved && parcelLayers.isNotEmpty() &&
-                                    nativeMap.queryRenderedFeatures(viewBounds, *parcelLayers).isNotEmpty() &&
-                                    (!requireRoad || nativeMap.queryRenderedFeatures(viewBounds, "road-street").isNotEmpty())
-                            }
-                            if (!ready) delay(250)
-                        }
+                    var frameDrawn = false
+                    val frameListener = MapView.OnDidFinishRenderingFrameListener { complete, _, _ ->
+                        if (moved && complete) frameDrawn = true
                     }
-                    val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+                    val requireRoad = roadCoverage == check.code
+                    try {
+                        withTimeout(120_000) {
+                            var ready = false
+                            while (!ready) {
+                                scenario.onActivity { activity ->
+                                    val view = activity.window.decorView.findMapView() ?: return@onActivity
+                                    if (mapView == null) {
+                                        mapView = view
+                                        view.addOnDidFinishRenderingFrameListener(frameListener)
+                                        view.getMapAsync { map = it }
+                                    }
+                                    val nativeMap = map ?: return@onActivity
+                                    if (!moved && view.width > 0 && view.height > 0) {
+                                        val point = check.coordinate
+                                        moved = true
+                                        nativeMap.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(point.latitude, point.longitude), 17.0))
+                                    }
+                                    val style = nativeMap.style ?: return@onActivity
+                                    val viewBounds = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
+                                    val parcelLayers = style.layers.filter { it.id.endsWith("-parcels") }.map { it.id }.toTypedArray()
+                                    ready = frameDrawn && parcelLayers.isNotEmpty() &&
+                                        nativeMap.queryRenderedFeatures(viewBounds, *parcelLayers).isNotEmpty() &&
+                                        (!requireRoad || nativeMap.queryRenderedFeatures(viewBounds, "road-street").isNotEmpty())
+                                }
+                                if (!ready) delay(250)
+                            }
+                        }
+                    } finally {
+                        scenario.onActivity { mapView?.removeOnDidFinishRenderingFrameListener(frameListener) }
+                    }
+                    val bitmap = captureWindow(scenario)
                     val directory = context.filesDir.resolve("evidence").apply { mkdirs() }
                     directory.resolve("${check.code}-mappa.png").outputStream().use { output ->
                         assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
@@ -158,6 +176,26 @@ class PublishedDownloadTest {
                 }
             }
             edit.commit()
+        }
+    }
+
+    private suspend fun captureWindow(scenario: ActivityScenario<MainActivity>): Bitmap = withTimeout(10_000) {
+        suspendCancellableCoroutine { continuation ->
+            scenario.onActivity { activity ->
+                val window = activity.window
+                val decor = window.decorView
+                val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+                PixelCopy.request(window, bitmap, { result ->
+                    if (result == PixelCopy.SUCCESS && continuation.isActive) {
+                        continuation.resume(bitmap)
+                    } else {
+                        bitmap.recycle()
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(AssertionError("Cattura della finestra non riuscita: $result"))
+                        }
+                    }
+                }, Handler(Looper.getMainLooper()))
+            }
         }
     }
 
