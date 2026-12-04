@@ -73,7 +73,7 @@ class OfflinePackages(context: Context) {
     fun estimate(target: DownloadTarget): StorageEstimate? {
         val current = catalog.value ?: return null
         val plan = store.plan(current, target) ?: return null
-        return StorageEstimate(plan.downloadBytes, plan.requiredBytes, store.availableBytes())
+        return StorageEstimate(plan.downloadBytes, store.requiredBytes(target, plan), store.availableBytes())
     }
 
     fun download(target: DownloadTarget) {

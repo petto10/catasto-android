@@ -27,6 +27,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("androidx.sqlite:sqlite-bundled:2.7.1")
     implementation("org.locationtech.jts:jts-core:1.20.0")
     implementation("org.locationtech.proj4j:proj4j:1.5.0")
     runtimeOnly("org.locationtech.proj4j:proj4j-epsg:1.5.0")

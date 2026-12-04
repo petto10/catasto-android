@@ -10,7 +10,7 @@ import org.xmlpull.v1.XmlSerializer
 import java.io.OutputStream
 
 internal const val CADASTRE_ATTRIBUTION =
-    "Agenzia delle Entrate, Cartografia catastale, CC BY 4.0. Elaborazione catasto-data."
+    "Cartografia catastale © Agenzia delle Entrate, CC BY 4.0. Elaborazione catasto-data."
 private const val LICENSE = "https://creativecommons.org/licenses/by/4.0/"
 private const val KML = "http://www.opengis.net/kml/2.2"
 private const val GPX = "http://www.topografix.com/GPX/1/1"

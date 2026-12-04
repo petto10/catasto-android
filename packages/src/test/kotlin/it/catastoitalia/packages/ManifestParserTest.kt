@@ -58,6 +58,14 @@ class ManifestParserTest {
     }
 
     @Test
+    fun preflightSubtractsPreviouslyDownloadedBytesFromRequiredFreeSpace() {
+        val plan = parse().plan(DownloadTarget(id), emptyMap(), emptyMap())!!
+        assertEquals(plan.requiredBytes - 12, plan.remainingSpace { 12L })
+        val gps = parse().plan(DownloadTarget(region, gpsCatalog = true), emptyMap(), emptyMap())!!
+        assertEquals(7L, gps.remainingSpace { 18L })
+    }
+
+    @Test
     fun rejectsUnsupportedSchemaAndInconsistentMultipartSizes() {
         assertThrows(IllegalArgumentException::class.java) { parse(schema = 2) }
         val archive = archive(multipart = true).put("size_bytes", 19)

@@ -14,28 +14,28 @@ class GpsCatalog(file: File) : Closeable {
         val geographic: (JtsCoordinate) -> Coordinate = { Coordinate(it.x, it.y) }
         val metric = LocalMetric(coordinate)
         val reader = WKBReader(geometryFactory)
-        return database.rawQuery(
+        return database.prepare(
             """SELECT m.cadastral_code, m.admin_istat_code, COALESCE(m.admin_name, m.name),
                       m.admin_cadastral_code, m.istat_code, m.geom
                FROM municipality_rtree r JOIN municipalities m ON m.id = r.id
                WHERE r.minx <= ? AND r.maxx >= ? AND r.miny <= ? AND r.maxy >= ?""",
-            bounds.rTreeArguments(),
-        ).use { cursor ->
+        ).use { statement ->
+            statement.bindSearchBounds(bounds)
             buildList {
-                while (cursor.moveToNext()) {
-                    val shape = reader.read(cursor.getBlob(5))
+                while (statement.step()) {
+                    val shape = reader.read(statement.getBlob(5))
                     val match = testLocation(shape, nativePoint, metric, geographic)
                     if (match.distanceMeters <= radiusMeters) {
                         add(
                             MunicipalityMatch(
-                                cadastralCode = cursor.getString(0),
-                                adminCode = cursor.getString(1),
-                                adminName = cursor.getString(2),
-                                adminCadastralCode = cursor.getString(3),
+                                cadastralCode = statement.textOrNull(0),
+                                adminCode = statement.textOrNull(1),
+                                adminName = statement.getText(2),
+                                adminCadastralCode = statement.textOrNull(3),
                                 contains = match.contains,
                                 distanceMeters = match.distanceMeters,
                                 distanceToBoundaryMeters = match.distanceToBoundaryMeters,
-                                historicalIstatCode = cursor.getString(4),
+                                historicalIstatCode = statement.getText(4),
                             ),
                         )
                     }

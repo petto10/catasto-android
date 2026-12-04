@@ -591,11 +591,12 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         val description = when {
             assessment.accuracyTooLow -> "Precisione GPS insufficiente per individuare una particella."
             assessment.missingMunicipalities.isNotEmpty() && candidates.isNotEmpty() ->
-                "$BORDER_ALERT La cartografia del comune adiacente non è disponibile."
+                "La cartografia del comune adiacente non è disponibile."
             candidates.isNotEmpty() && !hasCoverage ->
                 "Scarica l’indice GPS regionale per verificare la copertura dei comuni adiacenti."
             candidates.isNotEmpty() && assessment.isNearBoundary() -> BORDER_ALERT
             assessment.candidates.any { it.repaired } -> "Geometria sorgente invalida. Verifica la posizione sulla mappa."
+            candidates.size > 1 -> "Più particelle sono compatibili con questa posizione."
             localAdmin?.adminCadastralCode in setOf("E800", "L468") && suggestion == null ->
                 "${localAdmin?.adminName} è nel catalogo GPS. La cartografia catastale di Trento non è pubblicata in Catasto Data."
             suggestion != null -> "Scarica la cartografia suggerita per identificare la particella."
@@ -609,6 +610,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 municipality = candidates.firstOrNull()?.municipality ?: localAdmin?.adminName ?: suggestion?.title,
                 precisionMetres = fix.accuracyMeters,
                 borderMetres = assessment.boundaryDistanceMeters,
+                nearBoundary = assessment.isNearBoundary(),
                 certainty = certainty,
                 candidates = candidates,
                 suggestion = suggestion,

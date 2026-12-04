@@ -45,7 +45,7 @@ class PackageDownloadWorker(context: Context, params: WorkerParameters) : Corout
             val plan = store.plan(manifest, target) ?: throw TransferRejected("Zona assente dal catalogo Catasto Data.")
             if (automatic && store.installed.value.none { DownloadTarget(it.id) == target }) return Result.success()
             total = plan.downloadBytes
-            if (plan.requiredBytes > store.availableBytes()) {
+            if (store.requiredBytes(target, plan) > store.availableBytes()) {
                 throw TransferRejected("Spazio insufficiente per scaricare e installare la cartografia.")
             }
             if (total == 0L) return Result.success()

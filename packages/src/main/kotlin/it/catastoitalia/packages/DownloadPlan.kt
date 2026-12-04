@@ -7,11 +7,15 @@ internal sealed interface DownloadStep {
     val bytes: Long
     val stagedBytes: Long
     val expandedBytes: Long
+    val checksum: String
+    val assets: List<RemoteAsset>
 
     data class Municipality(val municipality: CatalogMunicipality) : DownloadStep {
         override val bytes: Long get() = municipality.downloadBytes
         override val stagedBytes: Long get() = municipality.archive.stagingBytes
         override val expandedBytes: Long get() = municipality.installedBytes + METADATA_RESERVE
+        override val checksum: String get() = municipality.archive.sha256
+        override val assets: List<RemoteAsset> get() = municipality.archive.assets
     }
 
     data class Area(
@@ -22,12 +26,16 @@ internal sealed interface DownloadStep {
         override val bytes: Long get() = archive.sizeBytes
         override val stagedBytes: Long get() = archive.stagingBytes + pending.maxOf { it.downloadBytes }
         override val expandedBytes: Long get() = pending.sumOf { it.installedBytes + METADATA_RESERVE }
+        override val checksum: String get() = archive.sha256
+        override val assets: List<RemoteAsset> get() = archive.assets
     }
 
     data class Gps(val region: CatalogRegion, val catalog: CatalogGps) : DownloadStep {
         override val bytes: Long get() = catalog.downloadBytes
         override val stagedBytes: Long get() = 0
         override val expandedBytes: Long get() = bytes
+        override val checksum: String get() = catalog.asset.sha256
+        override val assets: List<RemoteAsset> get() = listOf(catalog.asset)
     }
 }
 
@@ -38,12 +46,14 @@ internal data class DownloadPlan(val steps: List<DownloadStep>) {
     val downloadBytes: Long get() = steps.sumOf { it.bytes }
 
     // Reserve room for installed data and one transfer, while keeping existing versions intact.
-    val requiredBytes: Long get() {
+    val requiredBytes: Long get() = remainingSpace { 0L }
+
+    fun remainingSpace(stagedBytes: (DownloadStep) -> Long): Long {
         var peak = 0L
-        var installed = 0L
+        var installedDelta = 0L
         for (step in steps) {
-            installed = Math.addExact(installed, step.expandedBytes)
-            peak = maxOf(peak, Math.addExact(installed, step.stagedBytes))
+            installedDelta = Math.addExact(installedDelta, step.expandedBytes - stagedBytes(step))
+            peak = maxOf(peak, Math.addExact(installedDelta, step.stagedBytes))
         }
         return peak
     }

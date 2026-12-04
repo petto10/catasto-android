@@ -41,6 +41,20 @@ import org.maplibre.android.maps.MapView
 
 @RunWith(AndroidJUnit4::class)
 class PublishedDownloadTest {
+    private val checks = listOf(
+        PublishedParcel("CO", "A898", 4, "1", "A898_000400.1", Coordinate(8.940744843221141, 45.835586)),
+        PublishedParcel("MI", "F205", 390, "H", "F205_039000.H", Coordinate(9.191, 45.4641)),
+    )
+
+    @Test
+    fun previouslyInstalledRealPackagesRenderLocally() = runBlocking(Dispatchers.IO) {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("localRendering") == "true")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val roadCoverage = arguments.getString("roadCoverage")
+        verifyNativeRendering(context, checks, roadCoverage)
+    }
+
     @Test
     fun publishedPackagesInstallAndOpenThroughTheApp() = runBlocking(Dispatchers.IO) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("liveRelease") == "true")
@@ -54,10 +68,6 @@ class PublishedDownloadTest {
         assertEquals(gpsEntry.version, gps.version)
         assertEquals(gpsEntry.downloadBytes, gps.database.length())
 
-        val checks = listOf(
-            PublishedParcel("CO", "A898", 4, "1", "A898_000400.1", Coordinate(8.940744843221141, 45.835586)),
-            PublishedParcel("MI", "F205", 390, "H", "F205_039000.H", Coordinate(9.191, 45.4641)),
-        )
         for (check in checks) {
             val id = MunicipalityId(lombardy.key, check.area, check.code)
             val municipality = lombardy.areas.single { it.code == check.area }.municipalities.single { it.id == id }
@@ -88,7 +98,7 @@ class PublishedDownloadTest {
             downloadOfflineRoad(roadDownloadArea(MapPoint(milano.longitude, milano.latitude)), roadFile)
             assertTrue("Archivio stradale vuoto", roadFile.length() > 127)
         }
-        verifyNativeRendering(context, checks, testRoad)
+        verifyNativeRendering(context, checks, "F205".takeIf { testRoad })
 
         val bizzarone = MunicipalityId(lombardy.key, "CO", "A898")
         offline.remove(bizzarone)
@@ -96,18 +106,18 @@ class PublishedDownloadTest {
         assertTrue(offline.installed.value.any { it.id.code == "F205" })
     }
 
-    private suspend fun verifyNativeRendering(context: Context, checks: List<PublishedParcel>, testRoad: Boolean) {
+    private suspend fun verifyNativeRendering(context: Context, checks: List<PublishedParcel>, roadCoverage: String?) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val preferences = context.getSharedPreferences("catasto", Context.MODE_PRIVATE)
         val initialSettings = preferences.all
         preferences.edit().putBoolean("benvenuto", true).putBoolean("basi_online", false)
-            .putString("base", if (testRoad) "ROAD" else "CADASTRE").putBoolean("particelle", true).commit()
+            .putString("base", if (roadCoverage != null) "ROAD" else "CADASTRE").putBoolean("particelle", true).commit()
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 for (check in checks) {
                     var map: MapLibreMap? = null
                     var moved = false
-                    val requireRoad = testRoad && check.code == "F205"
+                    val requireRoad = roadCoverage == check.code
                     withTimeout(120_000) {
                         var ready = false
                         while (!ready) {

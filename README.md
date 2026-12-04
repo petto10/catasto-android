@@ -38,4 +38,4 @@ L’APK debug si trova in `app/build/outputs/apk/debug/app-debug.apk`. La CI pub
 - Base stradale OpenFreeMap © OpenMapTiles, dati © OpenStreetMap contributors. I download locali si applicano ai tasselli disponibili per l’area scelta, entro i limiti del servizio. [Condizioni OpenFreeMap](https://openfreemap.org/tos/), [licenza OpenStreetMap](https://www.openstreetmap.org/copyright)
 - Base satellitare Sentinel-2 cloudless 2016, © EOX IT Services GmbH, con dati Copernicus Sentinel modificati. [Licenza e condizioni EOX](https://cloudless.eox.at/documentation/faq/)
 
-Il [contratto dati](docs/contratto-dati.md), le [note su riservatezza e limiti](docs/privacy-e-limiti.md) e il resoconto di verifica riguardano il comportamento della versione Alpha.
+Il [contratto dati](docs/contratto-dati.md), le [note su riservatezza e limiti](docs/privacy-e-limiti.md) e il [resoconto di verifica e roadmap](docs/verifica-alpha.md) riguardano il comportamento della versione Alpha.

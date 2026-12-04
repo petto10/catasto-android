@@ -26,13 +26,8 @@ internal class PackageInstaller(private val store: PackageStore, private val tra
         var completed = 0L
         for (step in plan.steps) {
             currentCoroutineContext().ensureActive()
-            val digest = when (step) {
-                is DownloadStep.Municipality -> step.municipality.archive.sha256
-                is DownloadStep.Area -> step.archive.sha256
-                is DownloadStep.Gps -> step.catalog.asset.sha256
-            }
             // Old partial assets are never reused for a different version.
-            val work = directory.resolve(digest).apply { mkdirs() }
+            val work = directory.resolve(step.checksum).apply { mkdirs() }
             for (staging in work.listFiles().orEmpty().filter { it.name.startsWith("stage-") }) staging.deleteRecursively()
             when (step) {
                 is DownloadStep.Municipality -> {

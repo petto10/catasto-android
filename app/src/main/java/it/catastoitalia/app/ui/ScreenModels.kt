@@ -79,6 +79,7 @@ data class LocationStatus(
     val resampleProgress: Float? = null,
     val resampleResult: String? = null,
     val suggestion: DownloadItem? = null,
+    val nearBoundary: Boolean = false,
 )
 
 data class MeasurementReading(

@@ -1,8 +1,9 @@
 package it.catastoitalia.packages
 
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
 import android.os.StatFs
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.driver.bundled.SQLITE_OPEN_READONLY
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +97,20 @@ internal class PackageStore(context: Context) {
     )
 
     fun availableBytes(): Long = StatFs(root.absolutePath).availableBytes
+
+    fun requiredBytes(target: DownloadTarget, plan: DownloadPlan): Long {
+        val transfer = transferDirectory(target)
+        if (!transfer.isDirectory) return plan.requiredBytes
+        return plan.remainingSpace { step ->
+            val work = transfer.resolve(step.checksum)
+            step.assets.sumOf { asset ->
+                val complete = work.resolve(asset.name)
+                if (complete.length() == asset.sizeBytes) asset.sizeBytes else {
+                    work.resolve("${asset.name}.partial").length().takeIf { it <= asset.sizeBytes } ?: 0L
+                }
+            }
+        }
+    }
 
     fun transferLock(target: DownloadTarget): Mutex = transferLocks.computeIfAbsent(target) { Mutex() }
 
@@ -268,16 +283,16 @@ internal fun moveAtomically(from: File, to: File) {
 }
 
 internal fun validateSqlite(file: File, requiredTables: Set<String>) {
-    SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { database ->
-        database.rawQuery("PRAGMA quick_check(1)", null).use {
-            if (!it.moveToFirst() || it.getString(0) != "ok") throw InvalidPackage("Database SQLite non integro.")
+    BundledSQLiteDriver().open(file.absolutePath, SQLITE_OPEN_READONLY).use { database ->
+        database.prepare("PRAGMA quick_check(1)").use {
+            if (!it.step() || it.getText(0) != "ok") throw InvalidPackage("Database SQLite non integro.")
         }
-        database.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table'", null).use {
-            val tables = buildSet { while (it.moveToNext()) add(it.getString(0)) }
+        database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").use {
+            val tables = buildSet { while (it.step()) add(it.getText(0)) }
             if (!tables.containsAll(requiredTables)) throw InvalidPackage("Schema inatteso nel database SQLite.")
         }
         for (table in requiredTables.filter { it.startsWith("rtree_") || it == "municipality_rtree" }) {
-            database.rawQuery("SELECT id FROM $table LIMIT 1", null).use { it.moveToFirst() }
+            database.prepare("SELECT id FROM $table LIMIT 1").use { it.step() }
         }
     }
 }

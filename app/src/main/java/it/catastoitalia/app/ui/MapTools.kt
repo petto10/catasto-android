@@ -278,8 +278,7 @@ internal fun MeasurementCard(reading: MeasurementReading, actions: ScreenActions
 }
 
 private fun LocationStatus.isNearBorder(): Boolean =
-    certainty == PositionCertainty.BORDER ||
-        certainty == PositionCertainty.AMBIGUOUS && (candidates.isNotEmpty() || borderMetres != null)
+    nearBoundary || certainty == PositionCertainty.BORDER
 
 private fun LocationStatus.label(): String = when (certainty) {
     PositionCertainty.RELIABLE -> "Posizione affidabile"
@@ -360,7 +359,7 @@ internal fun LocationDetails(
             MetricPanel(location.precisionMetres?.let { "± ${metric(it)} m" } ?: "—", "Precisione GPS stimata", Modifier.weight(1f))
             MetricPanel(location.borderMetres?.let { "${metric(it)} m" } ?: "—", "Distanza dal confine", Modifier.weight(1f))
         }
-        if (location.isNearBorder()) Text(BORDER_WARNING)
+        if (location.isNearBorder() && location.message?.contains(BORDER_WARNING) != true) Text(BORDER_WARNING)
         val progress = location.resampleProgress
         if (progress != null) {
             Text("Rilevazione in corso · ${(progress * 100).toInt()}%")
@@ -368,9 +367,6 @@ internal fun LocationDetails(
         }
         location.resampleResult?.let {
             Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            if (location.isNearBorder()) {
-                Text("Se possibile e sicuro, spostati verso l’interno della particella.")
-            }
         }
         if (location.candidates.isNotEmpty()) {
             Text("Mappali compatibili", style = MaterialTheme.typography.titleMedium)

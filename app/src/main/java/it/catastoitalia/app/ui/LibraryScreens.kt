@@ -479,7 +479,7 @@ internal fun SettingsScreen(state: ScreenState, actions: ScreenActions, onRoadDo
                     uriHandler.openUri("https://www.istat.it/notizia/confini-delle-unita-amministrative-a-fini-statistici-al-1-gennaio-2018-2/")
                 }
                 CreditLink("Stradale · OpenFreeMap, OpenMapTiles, OpenStreetMap") {
-                    uriHandler.openUri("https://openfreemap.org/terms/")
+                    uriHandler.openUri("https://openfreemap.org/tos/")
                 }
                 CreditLink("Satellite · EOX IT Services GmbH, Copernicus Sentinel") {
                     uriHandler.openUri("https://cloudless.eox.at/")
