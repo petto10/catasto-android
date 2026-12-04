@@ -24,7 +24,7 @@ adb shell am instrument -w -r \
     -e liveRelease "${CATASTO_RUN_LIVE_RELEASE:-true}" \
     -e testRoad "${CATASTO_TEST_ROAD:-false}" \
     it.catastoitalia.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$report/app-instrumentation.txt"
-rg -q '^OK \([1-9][0-9]* tests?\)' "$report/app-instrumentation.txt"
+grep -Eq '^OK \([1-9][0-9]* tests?\)' "$report/app-instrumentation.txt"
 
 if [[ "${CATASTO_RUN_LIVE_RELEASE:-true}" == true ]]; then
     for code in A898 F205; do

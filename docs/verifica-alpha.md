@@ -6,11 +6,20 @@ Le prove usano il manifest `catalogo-47217663338-1-1` e i relativi asset version
 
 Su Linux sono stati verificati dimensioni, SHA-256, CRC ZIP, metadati, SQLite, indici R-Tree e lettura dei layer PMTiles con GDAL usando Bizzarone, Milano, Monza e l’indice GPS reale. Il trasporto Kotlin JVM ha ripreso l’asset di Bizzarone da 131.072 byte già acquisiti e ha scaricato Milano da zero. Entrambi gli archivi hanno superato la verifica SHA-256. L’estrazione stradale OpenFreeMap reale per Bizzarone ha prodotto 87 tasselli e un archivio PMTiles da 6.402.791 byte, leggibile da GDAL. [Manifest Catasto Data](https://github.com/petto10/catasto-data/releases/latest/download/manifest.json)
 
-## Verifica Android
+## Compilazione e verifiche su Android
+
+La compilazione debug e Android Lint sono riusciti in locale e in GitHub Actions. I test JVM locali hanno verificato 19 casi, inclusa la prova di rete OpenFreeMap eseguita separatamente. L’APK universale di CI pesa circa 77 MB, è firmato con certificato di debug e non include GeoPackage, indici GPS o PMTiles. Per installarlo, estrarre `app-debug.apk` dallo ZIP prodotto da GitHub Actions.
 
 Gli ambienti di prova sono un emulatore locale Android 11 (API 30, x86_64, QEMU senza accelerazione hardware) e l’emulatore Android 15 (API 35, x86_64) della CI. Le coordinate inviate da un test al dispositivo virtuale servono a verificare il flusso software. La ricezione GNSS, i sensori e le prestazioni sul campo richiedono un dispositivo reale.
 
 La prima prova Android ha rilevato che lo SQLite di sistema dell’emulatore API 30 era compilato senza R-Tree. La versione successiva usa SQLite incluso nell’app per interrogare gli indici GeoPackage e validare i file installati.
+
+| Ambiente | Verifica eseguita |
+| --- | --- |
+| Android 11 (API 30), locale | Tre test sui dati pubblicati. Ricerca e confine condiviso a Bizzarone, più fid per un riferimento a Milano, Magasa, Valvestino, Lirio e comune adiacente mancante. |
+| Android 15 (API 35), GitHub Actions | Tre test sui GeoPackage e sul catalogo. Download anonimo e installazione tramite WorkManager, ricerca, render vettoriale MapLibre e cancellazione selettiva usando Bizzarone e Milano. Due test Compose su avvio, ricerca e avviso GPS. |
+
+La prima sessione Compose locale, con l’emulatore software in contesa con la compilazione, ha superato la navigazione e la ricerca e ha fallito l’asserzione iniziale dell’avviso per mancata acquisizione della gerarchia di test. Le due verifiche Compose sono riuscite su API 35. I report di CI sono collegati nella pull request.
 
 ## Roadmap e criteri di collaudo
 
