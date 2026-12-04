@@ -95,22 +95,59 @@ class GeometryTest {
     }
 
     @Test
-    fun estimatesStationaryFixWithoutAnOutlierAndDoesNotInflatePrecision() {
+    fun estimatesStationaryFixWithoutAnOutlierAndEnclosesRetainedAccuracyDiscs() {
         val origin = Coordinate(9.0, 45.0)
         val local = LocalMetric(origin)
         val fixes = listOf(
             GpsFix(local.unproject(-1.0, 0.3), 4.0, 0),
             GpsFix(local.unproject(0.5, 0.5), 4.0, 5_000),
-            GpsFix(local.unproject(800.0, 100.0), 2.0, 10_000),
-            GpsFix(local.unproject(0.7, -0.5), 4.0, 15_000),
-            GpsFix(local.unproject(-0.2, 0.2), 5.0, 20_000),
+            GpsFix(local.unproject(0.7, -0.5), 4.0, 10_000),
+            GpsFix(local.unproject(-0.2, 0.2), 5.0, 15_000),
+            GpsFix(local.unproject(800.0, 100.0), 2.0, 20_000),
         )
-        val estimate = estimateFix(fixes)
-        assertNotNull(estimate)
-        assertTrue(distanceMeters(origin, estimate!!.coordinate) < 1)
-        assertEquals(4.0, estimate.accuracyMeters, 0.0)
-        assertEquals(20_000L, estimate.elapsedMillis)
+        val refinement = refineFix(fixes) as FixRefinement.Success
+        val estimate = refinement.fix
+        assertTrue(distanceMeters(origin, estimate.coordinate) < 1)
+        assertEquals(4, refinement.usedSamples)
+        assertEquals(15_000L, estimate.elapsedMillis)
+        val requiredRadius = fixes.take(4).maxOf {
+            distanceMeters(estimate.coordinate, it.coordinate) + it.accuracyMeters
+        }
+        assertEquals(requiredRadius, estimate.accuracyMeters, 1e-8)
         assertNull(estimateFix(fixes.take(2)))
+    }
+
+    @Test
+    fun rejectsInsufficientTimeSpanAndGroupsBurstSamples() {
+        val origin = Coordinate(9.0, 45.0)
+        fun fixes(vararg millis: Long) = millis.map { GpsFix(origin, 4.0, it) }
+        assertEquals(
+            FixRefinement.Rejected(FixRefinementFailure.INSUFFICIENT_SAMPLES),
+            refineFix(fixes(50, 100, 150, 200)),
+        )
+        assertEquals(
+            FixRefinement.Rejected(FixRefinementFailure.INSUFFICIENT_TIME_SPAN),
+            refineFix(fixes(0, 1_000, 2_500, 7_000)),
+        )
+    }
+
+    @Test
+    fun rejectsCoherentMovementBetweenTwoClusters() {
+        val origin = Coordinate(9.0, 45.0)
+        val local = LocalMetric(origin)
+        val initial = (0..5).map { GpsFix(local.unproject(it * 0.15, 0.0), 2.0, it * 2_000L) }
+        val relocated = (0..2).map { GpsFix(local.unproject(25.0 + it * 0.15, 0.0), 2.0, 16_000 + it * 2_000L) }
+        assertEquals(FixRefinement.Rejected(FixRefinementFailure.MOVEMENT), refineFix(initial + relocated))
+    }
+
+    @Test
+    fun rejectsTemporaryMovementEvenIfTheUserReturnsToTheStart() {
+        val local = LocalMetric(Coordinate(9.0, 45.0))
+        val fixes = (0..10).map { index ->
+            val x = if (index in 4..6) 25.0 else 0.0
+            GpsFix(local.unproject(x, 0.0), 2.0, index * 2_000L)
+        }
+        assertEquals(FixRefinement.Rejected(FixRefinementFailure.MOVEMENT), refineFix(fixes))
     }
 
     @Test
@@ -119,13 +156,33 @@ class GeometryTest {
         val parcel = Parcel(ParcelKey("A898", "v1", 1), "", 4, "1", "0", "0",
             "A898_000400.1", 1.0, 4.0, coord, emptyList(), false)
         val hit = ParcelCandidate(parcel, true, 6.0, 0.0, false)
+        val home = MunicipalityMatch("A898", null, "Bizzarone", null, true, 0.0, 200.0)
         val missing = MunicipalityMatch("L640", null, "Valmorea", null, false, 1.0, 1.0)
-        assertEquals(Reliability.RELIABLE, reliabilityFor(listOf(hit), emptyList(), 5.0))
-        assertEquals(Reliability.CAUTION, reliabilityFor(listOf(hit), emptyList(), 6.0))
-        assertEquals(Reliability.CAUTION, reliabilityFor(listOf(hit.copy(repaired = true)), emptyList(), 5.0))
-        assertEquals(Reliability.AMBIGUOUS, reliabilityFor(listOf(hit), listOf(missing), 5.0))
-        assertEquals(Reliability.AMBIGUOUS, reliabilityFor(listOf(hit, hit.copy(contains = false)), emptyList(), 5.0))
-        assertEquals(Reliability.AMBIGUOUS, reliabilityFor(listOf(hit.copy(contains = false)), emptyList(), 5.0))
+        val nearby = home.copy(distanceToBoundaryMeters = 29.0)
+        fun reason(
+            hits: List<ParcelCandidate> = listOf(hit),
+            missingPlaces: List<MunicipalityMatch> = emptyList(),
+            municipalities: List<MunicipalityMatch> = listOf(home),
+            radius: Double = 5.0,
+        ) = positionReason(hits, missingPlaces, municipalities, radius)
+
+        val interior = reason()
+        assertEquals(PositionReason.RELIABLE_INTERIOR, interior)
+        assertEquals(Reliability.RELIABLE, interior.reliability)
+        val boundary = reason(radius = 6.0)
+        assertEquals(PositionReason.NEAR_PARCEL_BOUNDARY, boundary)
+        assertEquals(Reliability.CAUTION, boundary.reliability)
+        assertEquals(PositionReason.CATALOG_COVERAGE_UNCONFIRMED, reason(municipalities = emptyList()))
+        assertEquals(PositionReason.CATALOG_COVERAGE_UNCONFIRMED, reason(municipalities = listOf(nearby)))
+        assertEquals(PositionReason.INVALID_SOURCE_GEOMETRY, reason(hits = listOf(hit.copy(repaired = true))))
+        val incomplete = reason(missingPlaces = listOf(missing))
+        assertEquals(PositionReason.ADJACENT_DATA_MISSING, incomplete)
+        assertEquals(Reliability.AMBIGUOUS, incomplete.reliability)
+        val second = parcel.copy(key = parcel.key.copy(fid = 2))
+        val multiple = reason(hits = listOf(hit, hit.copy(parcel = second, contains = false, distanceMeters = 1.0)))
+        assertEquals(PositionReason.MULTIPLE_COMPATIBLE_PARCELS, multiple)
+        assertEquals(Reliability.AMBIGUOUS, multiple.reliability)
+        assertEquals(PositionReason.PARCEL_OUTSIDE_FIX_CENTRE, reason(hits = listOf(hit.copy(contains = false))))
     }
 
     @Test

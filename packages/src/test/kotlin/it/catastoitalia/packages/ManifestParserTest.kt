@@ -33,6 +33,15 @@ class ManifestParserTest {
     }
 
     @Test
+    fun retainsRealProvinceWithoutChangingMilanoMonzaDownloadArea() {
+        val municipality = parse(province = "MB").regions.single().areas.single().municipalities.single()
+        assertEquals("MI", municipality.id.area)
+        assertEquals("F704", municipality.id.code)
+        assertEquals("MB", municipality.provinceCode)
+        assertNull(parse().regions.single().areas.single().municipalities.single().provinceCode)
+    }
+
+    @Test
     fun picksAggregateForBulkAndMunicipalAssetForIndividual() {
         val aggregate = asset("area.zip", archiveHash, 19).put("built_at", builtAt).put("version", "versione-area")
         val catalog = parse(aggregate = aggregate)
@@ -85,15 +94,19 @@ class ManifestParserTest {
         schema: Int = 1,
         packageObject: JSONObject = archive(),
         aggregate: JSONObject? = null,
+        province: String? = null,
     ): PackageCatalog {
+        val municipalityCode = if (province == "MB") "F704" else id.code
+        val municipalityName = if (province == "MB") "Monza" else "Milano"
         val municipality = JSONObject()
-            .put("region", region).put("area_code", area).put("cadastral_code", id.code)
-            .put("name", "Milano").put("admin_name", "Milano amministrativo").put("bbox", bounds)
+            .put("region", region).put("area_code", area).put("cadastral_code", municipalityCode)
+            .put("name", municipalityName).put("admin_name", "$municipalityName amministrativo").put("bbox", bounds)
+            .put("province_code", province)
             .put("content_sha256", sourceHash).put("build_revision", sourceHash)
             .put("size_bytes", JSONObject().put("catasto.gpkg", 60).put("catasto.pmtiles", 20))
             .put("package", packageObject)
         val areaObject = JSONObject().put("area_code", area).put("name", "Milano e Monza e Brianza").put("bbox", bounds)
-            .put("municipalities", JSONObject().put(id.code, municipality))
+            .put("municipalities", JSONObject().put(municipalityCode, municipality))
             .put("aggregate", aggregate ?: JSONObject.NULL)
         val gps = asset("comuni-lombardia.sqlite", sourceHash, 25)
             .put("version", "versione-gps").put("built_at", builtAt).put("bbox", bounds)

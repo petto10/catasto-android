@@ -2,6 +2,7 @@ package it.catastoitalia.app
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -28,14 +29,46 @@ import it.catastoitalia.app.ui.ScreenActions
 import it.catastoitalia.app.ui.ThemeMode
 import it.catastoitalia.map.BaseMap as NativeBaseMap
 import it.catastoitalia.map.CadastreMap
+import it.catastoitalia.photo.PhotoCaptureContract
+import kotlinx.coroutines.CancellationException
+import java.io.File
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+private const val SURVEY_DOCUMENT_PATH = "survey_document_path"
+
 class MainActivity : ComponentActivity() {
     private lateinit var model: CatastoViewModel
     private lateinit var device: DevicePosition
+    private var documentToSave: File? = null
+
+    private val cameraCapture = registerForActivityResult(PhotoCaptureContract()) {
+        model.survey.receivePhoto(it)
+    }
+
+    private val chooseLogo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(model.survey::importLogo)
+    }
+
+    private val saveSurveyDocument = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val file = documentToSave
+        documentToSave = null
+        val destination = result.data?.data
+        if (file != null && destination != null) {
+            lifecycleScope.launch {
+                try {
+                    model.survey.writeExport(file, destination)
+                    model.message("Documento salvato.")
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (_: Exception) {
+                    model.message("Salvataggio del documento non riuscito.")
+                }
+            }
+        }
+    }
 
     private val requestLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (hasPreciseLocation()) {
@@ -57,6 +90,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        documentToSave = savedInstanceState?.getString(SURVEY_DOCUMENT_PATH)?.let(::File)
         enableEdgeToEdge()
         model = ViewModelProvider(this)[CatastoViewModel::class.java]
         device = DevicePosition(this, model::onFix, model::locationMessage, model::onHeading, ::displayRotation)
@@ -72,6 +106,7 @@ class MainActivity : ComponentActivity() {
                     launch {
                         model.screen.map { it.mapPreferences.headingUp }.distinctUntilChanged().collect(device::setCompass)
                     }
+                    launch { model.survey.events.collect(::handleSurveyEvent) }
                     awaitCancellation()
                 } finally {
                     device.stop()
@@ -84,6 +119,8 @@ class MainActivity : ComponentActivity() {
             onFinishWelcome = model::finishWelcome,
             onSearch = model::search,
             onSelectParcel = model::selectParcel,
+            onSelectGpsParcel = model::selectGpsParcel,
+            survey = model.survey.actions.copy(onPickReportLogo = { chooseLogo.launch(arrayOf("image/*")) }),
             onCloseParcel = model::closeParcel,
             onToggleFavorite = model::toggleFavorite,
             onShareCoordinates = ::shareCoordinates,
@@ -145,6 +182,46 @@ class MainActivity : ComponentActivity() {
                         onMapError = model::onMapError,
                     )
                 }
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        documentToSave?.let { outState.putString(SURVEY_DOCUMENT_PATH, it.absolutePath) }
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun handleSurveyEvent(event: SurveyEvent) {
+        try {
+            when (event) {
+                is SurveyEvent.OpenCamera -> cameraCapture.launch(event.uri)
+                is SurveyEvent.ShareText -> {
+                    val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, event.text)
+                    startActivity(Intent.createChooser(intent, event.title))
+                }
+                is SurveyEvent.ShareFile -> {
+                    val intent = Intent(Intent.ACTION_SEND)
+                        .setType(event.mime)
+                        .putExtra(Intent.EXTRA_STREAM, event.uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    intent.clipData = ClipData.newRawUri(event.title, event.uri)
+                    startActivity(Intent.createChooser(intent, event.title))
+                }
+                is SurveyEvent.SaveFile -> {
+                    documentToSave = event.file
+                    saveSurveyDocument.launch(Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(event.mime)
+                        .putExtra(Intent.EXTRA_TITLE, event.name))
+                }
+            }
+        } catch (_: ActivityNotFoundException) {
+            if (event is SurveyEvent.OpenCamera) {
+                model.survey.receivePhoto(false)
+                model.message("Fotocamera non disponibile sul dispositivo.")
+            } else {
+                documentToSave = null
+                model.message("Nessuna applicazione disponibile per questa operazione.")
             }
         }
     }

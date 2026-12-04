@@ -20,12 +20,15 @@ import it.catastoitalia.app.ui.MapPreferences
 import it.catastoitalia.app.ui.MeasureMode
 import it.catastoitalia.app.ui.MeasurementReading
 import it.catastoitalia.app.ui.ParcelInfo
+import it.catastoitalia.app.ui.ParcelOrigin
 import it.catastoitalia.app.ui.PositionCertainty
 import it.catastoitalia.app.ui.ScreenState
 import it.catastoitalia.app.ui.SearchQuery
 import it.catastoitalia.app.ui.ThemeMode
 import it.catastoitalia.cadastre.CadastreDatabase
-import it.catastoitalia.cadastre.DEFAULT_CARTOGRAPHY_ALLOWANCE_METERS
+import it.catastoitalia.cadastre.FIX_REFINEMENT_MILLIS
+import it.catastoitalia.cadastre.FixRefinement
+import it.catastoitalia.cadastre.FixRefinementFailure
 import it.catastoitalia.cadastre.Coordinate
 import it.catastoitalia.cadastre.GpsCatalog
 import it.catastoitalia.cadastre.GpsFix
@@ -33,10 +36,12 @@ import it.catastoitalia.cadastre.Parcel
 import it.catastoitalia.cadastre.ParcelKey
 import it.catastoitalia.cadastre.ParcelQuery
 import it.catastoitalia.cadastre.PositionAssessment
+import it.catastoitalia.cadastre.Polygon
 import it.catastoitalia.cadastre.Reliability
+import it.catastoitalia.cadastre.PositionReason
 import it.catastoitalia.cadastre.assessPosition
 import it.catastoitalia.cadastre.distanceMeters
-import it.catastoitalia.cadastre.estimateFix
+import it.catastoitalia.cadastre.refineFix
 import it.catastoitalia.cadastre.measureAreaSquareMeters
 import it.catastoitalia.cadastre.measurePathMeters
 import it.catastoitalia.map.MapBounds
@@ -51,6 +56,8 @@ import it.catastoitalia.packages.DownloadJob
 import it.catastoitalia.packages.DownloadTarget as OfflineTarget
 import it.catastoitalia.packages.InstalledMunicipality
 import it.catastoitalia.packages.OfflinePackages
+import it.catastoitalia.survey.SurveyFix
+import it.catastoitalia.survey.SurveyParcel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,7 +86,7 @@ internal data class MapDisplay(
 )
 
 private const val SEARCH_LIMIT = 80
-private const val RESAMPLE_MILLIS = 20_000L
+private const val FIX_QUERY_INTERVAL_MILLIS = 1_250L
 private const val MAX_FIX_AGE_MILLIS = 10_000L
 private const val BORDER_ALERT = "Sei vicino a un confine catastale. Rimani fermo per migliorare la rilevazione GPS."
 private val ITALY_CAMERA = MapCamera(MapPoint(9.19, 45.46), 7.4)
@@ -113,7 +120,10 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
     private var roadJob: Job? = null
     private var gpsTimeout: Job? = null
     private var lastGps: GpsFix? = null
-    private var lastReliable: ParcelKey? = null
+    private var lastReliable: ReliableMatch? = null
+    private var pendingReliable: ReliableMatch? = null
+    private var lastAssessment: PositionAssessment? = null
+    private var lastPositionQuery = -FIX_QUERY_INTERVAL_MILLIS
     private var lastResample = -60_000L
     private var lastHeading = 0.0
     private var samples = mutableListOf<GpsFix>()
@@ -123,8 +133,16 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
     var pendingExport: Pair<ParcelInfo, ExportFormat>? = null
     private var downloadTreeKey: Any? = null
     private var lastMapError: String? = null
+    val survey = SurveyCoordinator(
+        application, viewModelScope, ::surveySnapshot,
+        currentCandidates = { _screen.value.location.candidates },
+        nearbyBoundaries = ::surveyMapContext,
+        needsConfirmation = ::confirmSurveyReference,
+        message = ::message,
+    )
 
     init {
+        viewModelScope.launch { survey.state.collect { value -> _screen.update { it.copy(survey = value) } } }
         viewModelScope.launch {
             combine(packages.catalog, packages.installed, packages.gpsCatalogs, packages.jobs) { a, b, c, d ->
                 CatalogSnapshot(a, b, c, d)
@@ -303,7 +321,10 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    fun selectParcel(info: ParcelInfo) {
+    fun selectParcel(info: ParcelInfo) = selectParcel(info, fromGps = false)
+    fun selectGpsParcel(info: ParcelInfo) = selectParcel(info, fromGps = true)
+
+    private fun selectParcel(info: ParcelInfo, fromGps: Boolean) {
         tapJob?.cancel()
         tapJob = viewModelScope.launch {
             val parcel = loadParcel(info)
@@ -311,7 +332,8 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 message("La geometria di questa particella richiede il pacchetto del comune.")
                 return@launch
             }
-            showParcel(parcel, info.municipality, center = true)
+            val origin = if (fromGps && reliableSelection(info.id)) ParcelOrigin.GPS else ParcelOrigin.MANUAL
+            showParcel(parcel, info.municipality, center = true, origin = origin)
         }
     }
 
@@ -367,6 +389,9 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             resampleJob?.cancel()
             lastGps = null
             lastReliable = null
+            pendingReliable = null
+            lastAssessment = null
+            lastPositionQuery = -FIX_QUERY_INTERVAL_MILLIS
             _map.update { it.copy(gps = null) }
             _screen.update { it.copy(location = LocationStatus()) }
         }
@@ -404,12 +429,13 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 state.copy(location = LocationStatus(active = true, message = "Segnale GPS assente o non recente."))
             }
         }
-        if (gpsJob?.isActive == true || resampleJob?.isActive == true) return
+        if (gpsJob?.isActive == true || resampleJob?.isActive == true || time - lastPositionQuery < FIX_QUERY_INTERVAL_MILLIS) return
+        lastPositionQuery = time
         gpsJob = viewModelScope.launch {
             val assessment = position(fix) ?: return@launch
             if (SystemClock.elapsedRealtime() - fix.elapsedMillis > MAX_FIX_AGE_MILLIS || !_screen.value.location.active) return@launch
             showAssessment(assessment)
-            val nearBoundary = assessment.isNearBoundary()
+            val nearBoundary = assessment.nearBoundary
             if (assessment.status != Reliability.RELIABLE && nearBoundary && time - lastResample >= 60_000L) resample()
         }
     }
@@ -450,20 +476,23 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             try {
                 while (true) {
                     val elapsed = SystemClock.elapsedRealtime() - lastResample
-                    if (elapsed >= RESAMPLE_MILLIS) break
-                    _screen.update { it.copy(location = it.location.copy(resampleProgress = elapsed / RESAMPLE_MILLIS.toFloat(), resampleResult = null)) }
+                    if (elapsed >= FIX_REFINEMENT_MILLIS) break
+                    _screen.update { it.copy(location = it.location.copy(resampleProgress = elapsed / FIX_REFINEMENT_MILLIS.toFloat(), resampleResult = null)) }
                     delay(200)
                 }
                 val observations = samples.toList()
-                val usable = withContext(Dispatchers.Default) { estimateFix(observations) }
-                    ?.takeIf { SystemClock.elapsedRealtime() - it.elapsedMillis <= MAX_FIX_AGE_MILLIS }
+                val refinement = withContext(Dispatchers.Default) { refineFix(observations) }
+                val usable = (refinement as? FixRefinement.Success)?.fix?.takeIf(::isFresh)
                 val assessment = usable?.let { position(it) }
                 if (assessment != null) showAssessment(assessment)
                 val result = when (assessment?.status) {
                     Reliability.RELIABLE -> "Rilevazione migliorata. Una sola particella compatibile."
                     Reliability.CAUTION, Reliability.AMBIGUOUS ->
                         "L’incertezza persiste. Se possibile e in sicurezza, spostati verso l’interno della particella."
-                    null -> "Campioni GPS insufficienti per affinare la stima."
+                    null -> when ((refinement as? FixRefinement.Rejected)?.reason) {
+                        FixRefinementFailure.MOVEMENT -> "La posizione è cambiata durante la rilevazione. Fermati in un punto sicuro e riprova."
+                        else -> "Campioni GPS insufficienti o non recenti. L’incertezza della posizione resta invariata."
+                    }
                 }
                 _screen.update { it.copy(location = it.location.copy(resampleProgress = null, resampleResult = result)) }
             } finally {
@@ -562,10 +591,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             val databases = mutableListOf<CadastreDatabase>()
             try {
                 sources.forEach { databases += it.database() }
-                val assessment = assessPosition(fix, databases, known, installedMunicipalities = installedCodes)
-                if (known.isEmpty() && assessment.status == Reliability.RELIABLE) {
-                    assessment.copy(status = Reliability.CAUTION)
-                } else assessment
+                assessPosition(fix, databases, known, installedMunicipalities = installedCodes)
             } finally {
                 databases.forEach { it.close() }
             }
@@ -578,12 +604,13 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
     }
 
     private fun showAssessment(assessment: PositionAssessment) {
+        lastAssessment = assessment
         val fix = assessment.fix
         val candidates = assessment.candidates.map { it.parcel.info(name(it.parcel.key.municipalityCode)) }
         val suggestion = findSuggestion(assessment)
         val certainty = when (assessment.status) {
             Reliability.RELIABLE -> PositionCertainty.RELIABLE
-            Reliability.CAUTION -> if (assessment.isNearBoundary()) PositionCertainty.BORDER else PositionCertainty.CAUTION_GENERIC
+            Reliability.CAUTION -> if (assessment.nearBoundary) PositionCertainty.BORDER else PositionCertainty.CAUTION_GENERIC
             Reliability.AMBIGUOUS -> PositionCertainty.AMBIGUOUS
         }
         val localAdmin = assessment.missingMunicipalities.firstOrNull { it.contains }
@@ -594,8 +621,8 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 "La cartografia del comune adiacente non è disponibile."
             candidates.isNotEmpty() && !hasCoverage ->
                 "Scarica l’indice GPS regionale per verificare la copertura dei comuni adiacenti."
-            candidates.isNotEmpty() && assessment.isNearBoundary() -> BORDER_ALERT
-            assessment.candidates.any { it.repaired } -> "Geometria sorgente invalida. Verifica la posizione sulla mappa."
+            candidates.isNotEmpty() && assessment.nearBoundary -> BORDER_ALERT
+            assessment.reason == PositionReason.INVALID_SOURCE_GEOMETRY -> "Geometria sorgente invalida. Verifica la posizione sulla mappa."
             candidates.size > 1 -> "Più particelle sono compatibili con questa posizione."
             localAdmin?.adminCadastralCode in setOf("E800", "L468") && suggestion == null ->
                 "${localAdmin?.adminName} è nel catalogo GPS. La cartografia catastale di Trento non è pubblicata in Catasto Data."
@@ -610,20 +637,117 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 municipality = candidates.firstOrNull()?.municipality ?: localAdmin?.adminName ?: suggestion?.title,
                 precisionMetres = fix.accuracyMeters,
                 borderMetres = assessment.boundaryDistanceMeters,
-                nearBoundary = assessment.isNearBoundary(),
+                nearBoundary = assessment.nearBoundary,
                 certainty = certainty,
                 candidates = candidates,
                 suggestion = suggestion,
             ))
         }
-        if (certainty == PositionCertainty.RELIABLE) {
-            val new = assessment.candidates.singleOrNull()?.parcel?.key ?: return
-            if (lastReliable != null && lastReliable != new) {
-                message("Particella cambiata: ${candidates.first().parcel}, foglio ${candidates.first().sheet}.")
-                if (_screen.value.vibrateOnParcelChange) vibrate()
-            }
-            lastReliable = new
+        updateReliableTransition(assessment)
+    }
+
+    private fun updateReliableTransition(assessment: PositionAssessment) {
+        val parcel = assessment.candidates.singleOrNull()?.parcel?.takeIf { assessment.status == Reliability.RELIABLE }
+        if (parcel == null) {
+            pendingReliable = null
+            return
         }
+        val current = ReliableMatch(parcel.key, parcel.reference)
+        if (pendingReliable != current) {
+            pendingReliable = current
+            return
+        }
+        val previous = lastReliable
+        lastReliable = current
+        if (previous != null && previous != current &&
+            (previous.key.version == current.key.version || previous.reference != current.reference ||
+                previous.key.municipalityCode != current.key.municipalityCode)
+        ) {
+            message("Particella cambiata: ${parcel.number}, foglio ${parcel.sheet ?: "–"}.")
+            if (_screen.value.vibrateOnParcelChange) vibrate()
+        }
+    }
+
+    private fun reliableSelection(id: String): Boolean {
+        val assessment = lastAssessment ?: return false
+        return isFresh(assessment.fix) && assessment.status == Reliability.RELIABLE &&
+            assessment.candidates.singleOrNull()?.parcel?.key?.identifier() == id
+    }
+
+    private fun confirmSurveyReference(reference: SurveyReference): Boolean {
+        val scan = reference.fix ?: return false
+        return scan.assessment != PositionCertainty.RELIABLE.name || !reliableSelection(reference.parcel.display().id)
+    }
+
+    private fun isFresh(fix: GpsFix): Boolean =
+        SystemClock.elapsedRealtime() - fix.elapsedMillis in 0..MAX_FIX_AGE_MILLIS
+
+    private fun surveyMapContext(saved: SurveyParcel): List<Polygon> {
+        val longitude = saved.longitude ?: return emptyList()
+        val latitude = saved.latitude ?: return emptyList()
+        val source = packages.installed.value.firstOrNull {
+            it.id.code == saved.cadastralCode && it.version == saved.sourceVersion
+        } ?: return emptyList()
+        return try {
+            val site = Coordinate(longitude, latitude)
+            source.database().use { database ->
+                database.candidates(site, 30.0).asSequence()
+                    .filter { it.parcel.key.fid != saved.sourceFid }
+                    .sortedBy { it.distanceMeters }
+                    .take(14)
+                    .flatMap { it.parcel.geometry.asSequence() }
+                    .take(20)
+                    .toList()
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun surveySnapshot(info: ParcelInfo, requestedOrigin: ParcelOrigin): SurveyReference? {
+        val timestamp = System.currentTimeMillis()
+        val assessment = lastAssessment?.takeIf { isFresh(it.fix) }
+        val observed = assessment?.fix ?: lastGps?.takeIf(::isFresh)
+        val trustworthy = reliableSelection(info.id)
+        val origin = if (requestedOrigin == ParcelOrigin.GPS && trustworthy) ParcelOrigin.GPS else ParcelOrigin.MANUAL
+        val fix = observed?.let {
+            val certainty = when (assessment?.status) {
+                Reliability.RELIABLE -> if (trustworthy) PositionCertainty.RELIABLE else PositionCertainty.AMBIGUOUS
+                Reliability.CAUTION -> if (assessment.nearBoundary) PositionCertainty.BORDER else PositionCertainty.CAUTION_GENERIC
+                Reliability.AMBIGUOUS -> PositionCertainty.AMBIGUOUS
+                null -> null
+            }
+            SurveyFix(it.coordinate.latitude, it.coordinate.longitude, it.accuracyMeters,
+                timestamp - (SystemClock.elapsedRealtime() - it.elapsedMillis), certainty?.name, assessment?.boundaryDistanceMeters)
+        }
+        val parcel = loadParcel(info)?.takeIf { it.key.identifier() == info.id } ?: return null
+        val installed = packages.installed.value.firstOrNull { it.id.code == parcel.key.municipalityCode && it.version == parcel.key.version }
+        val province = installed?.provinceCode ?: packages.catalog.value?.regions.orEmpty().asSequence()
+            .flatMap { it.areas.asSequence() }.flatMap { it.municipalities.asSequence() }
+            .firstOrNull { it.id.code == parcel.key.municipalityCode }?.provinceCode
+        val snapshot = withContext(Dispatchers.Default) {
+            SurveyParcel(
+                cadastralCode = parcel.key.municipalityCode,
+                municipality = info.municipality,
+                provinceCode = province,
+                section = parcel.section,
+                sheet = parcel.sheet,
+                parcel = parcel.number,
+                annex = parcel.annex,
+                development = parcel.development,
+                reference = parcel.reference,
+                sourceVersion = parcel.key.version,
+                sourceFid = parcel.key.fid,
+                latitude = parcel.coordinate.latitude,
+                longitude = parcel.coordinate.longitude,
+                geometryGeoJson = parcel.geoJson().toString(),
+                areaSquareMetres = parcel.areaSquareMeters,
+                perimeterMetres = parcel.perimeterMeters,
+                sourceDate = installed?.sourceDate,
+                sourceBuiltAt = installed?.builtAt,
+            )
+        }
+        return SurveyReference(snapshot, origin.storage(), fix, timestamp)
     }
 
     @Suppress("DEPRECATION")
@@ -656,12 +780,17 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             ?.firstOrNull { it.target.municipality == unique.id.code }
     }
 
-    private fun showParcel(parcel: Parcel, municipality: String, center: Boolean) {
+    private fun showParcel(
+        parcel: Parcel,
+        municipality: String,
+        center: Boolean,
+        origin: ParcelOrigin = ParcelOrigin.MANUAL,
+    ) {
         selected = parcel
         val info = parcel.info(municipality)
         selectedInfo = info
         _map.update { it.copy(selection = parcel.geoJson().toString()) }
-        _screen.update { it.copy(selectedParcel = info, selectedParcelChoices = emptyList()) }
+        _screen.update { it.copy(selectedParcel = info, selectedParcelChoices = emptyList(), selectedParcelOrigin = origin) }
         if (center) {
             followLocation = false
             move(parcel.coordinate, 18.0)
@@ -839,5 +968,4 @@ private fun JSONObject.parcelInfo() = ParcelInfo(
 
 private fun JSONObject.optional(name: String) = if (isNull(name)) null else getString(name)
 
-private fun PositionAssessment.isNearBoundary(): Boolean =
-    boundaryDistanceMeters?.let { it <= fix.accuracyMeters + DEFAULT_CARTOGRAPHY_ALLOWANCE_METERS } == true
+private data class ReliableMatch(val key: ParcelKey, val reference: String)

@@ -15,6 +15,7 @@ private const val CADASTRE_ATTRIBUTION =
 private const val SATELLITE_TILE_URL =
     "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg"
 private const val FONT = "Noto Sans Regular"
+private const val CADASTRAL_FONT = "Noto Sans Bold"
 
 internal const val SELECTION_SOURCE = "selected-parcel"
 internal const val GPS_SOURCE = "gps"
@@ -66,12 +67,13 @@ internal data class MapStyle(
         // Keep sheets and labels above the parcel outlines in all municipalities.
         for (cadastralPackage in packages) addParcelLines(layers, cadastralPackage.key)
         for (cadastralPackage in packages) addSheetLine(layers, cadastralPackage.key)
-        for (cadastralPackage in packages) addParcelLabel(layers, cadastralPackage.key)
 
         for (source in listOf(SELECTION_SOURCE, GPS_SOURCE, MEASUREMENT_SOURCE)) {
             sources.put(source, jsonObject("type" to "geojson", "data" to JSONObject(EMPTY_COLLECTION)))
         }
-        addOverlayLayers(layers)
+        addSelectionLayers(layers)
+        for (cadastralPackage in packages) addParcelLabel(layers, cadastralPackage.key)
+        addMeasurementAndGpsLayers(layers)
         return jsonObject(
             "version" to 8,
             "name" to "Catasto Italia",
@@ -184,17 +186,28 @@ internal data class MapStyle(
     }
 
     private fun addParcelLabel(layers: JSONArray, key: String) {
+        val label = jsonArray("to-string", jsonArray("coalesce", jsonArray("get", "LABEL"), ""))
+        val number = jsonArray("to-string", jsonArray("coalesce", jsonArray("get", "catasto_particella"), ""))
+        val displayText = jsonArray("case", jsonArray("==", label, ""), number, label)
+        val darkBasemap = dark || baseMap == BaseMap.SATELLITE
         layers.put(
             layer(
                 parcelLabel(key), "symbol", "cat-$key", "particelle",
-                jsonObject("text-color" to "#fff1aa", "text-halo-color" to "#241c05", "text-halo-width" to 1.4),
                 jsonObject(
-                    "text-field" to jsonArray(
-                        "to-string",
-                        jsonArray("coalesce", jsonArray("get", "LABEL"), jsonArray("get", "catasto_particella"), ""),
+                    "text-color" to if (darkBasemap) "#fff5c3" else "#271e05",
+                    "text-halo-color" to if (darkBasemap) "#19190e" else "#fffbde",
+                    "text-halo-width" to 1.65,
+                ),
+                jsonObject(
+                    "symbol-placement" to "point",
+                    "symbol-sort-key" to jsonArray("length", displayText),
+                    "text-field" to displayText,
+                    "text-font" to jsonArray(CADASTRAL_FONT),
+                    "text-size" to jsonArray(
+                        "interpolate", jsonArray("linear"), jsonArray("zoom"), 15, 11, 17, 14, 19, 17,
                     ),
-                    "text-font" to jsonArray(FONT),
-                    "text-size" to widthByZoom(15, 9.0, 19, 12.0),
+                    "text-letter-spacing" to 0.02,
+                    "text-padding" to 2,
                 ),
             ).put("minzoom", 15),
         )
@@ -228,7 +241,7 @@ private fun layer(
 private fun widthByZoom(lowZoom: Int, lowValue: Double, highZoom: Int, highValue: Double) =
     jsonArray("interpolate", jsonArray("linear"), jsonArray("zoom"), lowZoom, lowValue, highZoom, highValue)
 
-private fun addOverlayLayers(layers: JSONArray) {
+private fun addSelectionLayers(layers: JSONArray) {
     layers.put(
         layer(
             "selection-fill", "fill", SELECTION_SOURCE,
@@ -247,6 +260,9 @@ private fun addOverlayLayers(layers: JSONArray) {
             paint = jsonObject("line-color" to "#8bfce0", "line-width" to 2.9),
         ),
     )
+}
+
+private fun addMeasurementAndGpsLayers(layers: JSONArray) {
     layers.put(
         layer(
             "measurement-area", "fill", MEASUREMENT_SOURCE,

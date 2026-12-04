@@ -2,6 +2,13 @@
 
 L’app non richiede un account e non integra pubblicità, telemetria o servizi di monitoraggio. Avvia il GPS dopo il consenso Android, usa le letture sul dispositivo e sospende l’acquisizione quando la schermata esce dal primo piano. Preferiti e file installati risiedono nell’area privata. Il backup Android dell’app è disabilitato. La condivisione delle coordinate e l’apertura di un’altra app di navigazione partono solo da un’azione dell’utente. L’app di destinazione riceve le coordinate che l’utente sceglie di condividere o usare.
 
+## Sopralluoghi e scatti
+
+Titoli, note, coordinate, precisione, versione cartografica, logo e fotografie restano nell’area privata del dispositivo. L’app conserva il riferimento scelto al momento della conferma. La seconda posizione, se presente, proviene dai metadati GPS dell’originale della fotocamera. Per gli scatti senza posizione GPS originale, la didascalia può mostrare il punto rappresentativo del mappale, esplicitamente identificato come tale.
+
+La fotocamera scelta dal sistema riceve un permesso temporaneo di scrittura sul solo file dello scatto. Il file originale rimane intatto, compresi eventuali metadati. La condivisione di una foto o di un PDF consegna i dati inclusi all’app scelta dall’utente. Quando le coordinate o il GPS sono esclusi dal PDF, le immagini vengono inserite senza la didascalia sovraimpressa. I QR dei report vengono generati localmente.
+
+
 ## Connessioni
 
 | Destinazione | Informazioni ricevute |

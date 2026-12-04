@@ -24,6 +24,7 @@ import it.catastoitalia.app.R
 private enum class Destination(val title: String, val tag: String, val icon: ImageVector) {
     MAP("Mappa", "tab-map", Icons.Outlined.Map),
     OFFLINE("Offline", "tab-offline", Icons.Outlined.CloudDownload),
+    ARCHIVE("Archivio", "tab-archive", Icons.Outlined.FolderOpen),
     FAVORITES("Preferiti", "tab-favorites", Icons.Outlined.BookmarkBorder),
     SETTINGS("Impostazioni", "tab-settings", Icons.Outlined.Settings),
     SEARCH("Ricerca", "tab-search", Icons.Outlined.Search),
@@ -41,6 +42,11 @@ fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (
     var showRoadDownload by rememberSaveable { mutableStateOf(false) }
     var pendingDownload by remember { mutableStateOf<DownloadItem?>(null) }
     var pendingDelete by remember { mutableStateOf<DownloadItem?>(null) }
+    var reportTarget by remember { mutableStateOf<ReportTarget?>(null) }
+    var associationId by rememberSaveable { mutableStateOf<String?>(null) }
+    var chooseInspectionFor by remember { mutableStateOf<CaptureStart?>(null) }
+    var createInspection by rememberSaveable { mutableStateOf(false) }
+    val association = state.survey.inspections.firstOrNull { it.id == associationId }
     val snackbar = remember { SnackbarHostState() }
     val navigationState = rememberSaveableStateHolder()
 
@@ -57,6 +63,7 @@ fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 720.dp
+        val compactNav = maxWidth < 400.dp
         Scaffold(
             bottomBar = {
                 if (!wide) {
@@ -66,7 +73,9 @@ fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (
                                 modifier = Modifier.testTag(item.tag),
                                 selected = item == destination || item == Destination.MAP && destination == Destination.SEARCH,
                                 icon = { Icon(item.icon, contentDescription = null) },
-                                label = { Text(item.title, maxLines = 1) },
+                                label = {
+                                    Text(if (compactNav && item == Destination.SETTINGS) "Opzioni" else item.title, maxLines = 1)
+                                },
                                 onClick = { destination = item },
                             )
                         }
@@ -90,36 +99,73 @@ fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (
                     }
                 }
                 Surface(Modifier.weight(1f).fillMaxHeight(), color = MaterialTheme.colorScheme.background) {
-                    navigationState.SaveableStateProvider(destination.name) {
-                        when (destination) {
-                            Destination.MAP -> MapHome(
-                                state = state, actions = actions, map = map,
-                                onSearch = { destination = Destination.SEARCH },
-                                onOffline = { destination = Destination.OFFLINE },
-                                onLayers = { showLayers = true },
-                                onMeasure = { showMeasure = true },
-                                onPosition = { showPosition = true },
-                                onDownload = { pendingDownload = it },
-                            )
-                            Destination.SEARCH -> SearchScreen(
-                                state, onBack = { destination = Destination.MAP }, onSearch = actions.onSearch,
-                                onSelect = { parcel ->
-                                    actions.onSelectParcel(parcel)
-                                    destination = Destination.MAP
-                                },
-                            )
-                            Destination.OFFLINE -> OfflineScreen(
-                                state, actions, onDownload = { pendingDownload = it }, onDelete = { pendingDelete = it },
-                            )
-                            Destination.FAVORITES -> FavoritesScreen(
-                                state.favorites,
-                                onSelect = { parcel ->
-                                    actions.onSelectParcel(parcel)
-                                    destination = Destination.MAP
-                                },
-                                onRemove = actions.onToggleFavorite,
-                            )
-                            Destination.SETTINGS -> SettingsScreen(state, actions) { showRoadDownload = true }
+                    Column {
+                        PendingCaptureBanner(state.survey, actions.survey)
+                        if (state.survey.reportInProgress) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Text("Preparazione della relazione PDF…", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            navigationState.SaveableStateProvider(destination.name) {
+                                when (destination) {
+                                    Destination.MAP -> MapHome(
+                                        state = state, actions = actions, map = map,
+                                        onSearch = { destination = Destination.SEARCH },
+                                        onOffline = { destination = Destination.OFFLINE },
+                                        onLayers = { showLayers = true },
+                                        onMeasure = { showMeasure = true },
+                                        onPosition = { showPosition = true },
+                                        onDownload = { pendingDownload = it },
+                                        association = association,
+                                        onFinishAssociation = {
+                                            associationId = null
+                                            destination = Destination.ARCHIVE
+                                        },
+                                        onAddToInspection = { parcel, origin ->
+                                            if (association != null) {
+                                                actions.survey.onAddInspectionParcel(association.id, parcel, origin)
+                                            } else {
+                                                chooseInspectionFor = CaptureStart(parcel, origin)
+                                            }
+                                        },
+                                        onReport = { reportTarget = it },
+                                    )
+                                    Destination.SEARCH -> SearchScreen(
+                                        state, onBack = { destination = Destination.MAP }, onSearch = actions.onSearch,
+                                        onSelect = { parcel ->
+                                            actions.onSelectParcel(parcel)
+                                            destination = Destination.MAP
+                                        },
+                                    )
+                                    Destination.OFFLINE -> OfflineScreen(
+                                        state, actions, onDownload = { pendingDownload = it }, onDelete = { pendingDelete = it },
+                                    )
+                                    Destination.ARCHIVE -> SurveyArchive(
+                                        state = state.survey,
+                                        actions = actions.survey,
+                                        onAddParcelToInspection = {
+                                            associationId = it
+                                            destination = Destination.MAP
+                                        },
+                                        onReport = { reportTarget = it },
+                                    )
+                                    Destination.FAVORITES -> FavoritesScreen(
+                                        state.favorites,
+                                        onSelect = { parcel ->
+                                            actions.onSelectParcel(parcel)
+                                            destination = Destination.MAP
+                                        },
+                                        onRemove = actions.onToggleFavorite,
+                                    )
+                                    Destination.SETTINGS -> SettingsScreen(state, actions) { showRoadDownload = true }
+                                }
+                            }
                         }
                     }
                 }
@@ -173,7 +219,7 @@ fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (
                     pendingDownload = it
                 },
                 onSelect = { parcel ->
-                    actions.onSelectParcel(parcel)
+                    actions.onSelectGpsParcel(parcel)
                     showPosition = false
                 },
             )
@@ -245,6 +291,32 @@ fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (
         )
     }
 
+    state.survey.capturePrompt?.let { CaptureReferenceDialog(it, state.survey.inspections, actions.survey) }
+    reportTarget?.let { ReportOptionsDialog(it, state.survey, actions.survey) { reportTarget = null } }
+    val pendingAssociation = chooseInspectionFor
+    if (pendingAssociation != null && pendingAssociation.parcel != null && !createInspection) {
+        ChooseInspectionDialog(
+            state.survey.inspections,
+            onDismiss = { chooseInspectionFor = null },
+            onChoose = {
+                actions.survey.onAddInspectionParcel(it.id, pendingAssociation.parcel, pendingAssociation.origin)
+                chooseInspectionFor = null
+            },
+            onCreate = { createInspection = true },
+        )
+    }
+    if (createInspection) {
+        InspectionEditor(
+            InspectionDraft(),
+            editing = false,
+            onDismiss = { createInspection = false },
+            onSave = {
+                actions.survey.onSaveInspection(null, it)
+                createInspection = false
+            },
+        )
+    }
+
     if (state.showWelcome) WelcomeDialog(actions.onFinishWelcome)
 }
 
@@ -259,6 +331,10 @@ private fun MapHome(
     onMeasure: () -> Unit,
     onPosition: () -> Unit,
     onDownload: (DownloadItem) -> Unit,
+    association: InspectionInfo?,
+    onFinishAssociation: () -> Unit,
+    onAddToInspection: (ParcelInfo, ParcelOrigin) -> Unit,
+    onReport: (ReportTarget) -> Unit,
 ) {
     var dismissedOfflineHint by rememberSaveable { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -301,6 +377,18 @@ private fun MapHome(
                     }
                 }
                 if (showLocation) LocationSummary(state.location, onPosition)
+                if (association != null) {
+                    MapCard(Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(start = 12.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Aggiungi mappali · ${association.details.title}",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = onFinishAssociation) { Text("Apri archivio") }
+                        }
+                    }
+                }
             }
 
             val tools: @Composable () -> Unit = {
@@ -331,6 +419,10 @@ private fun MapHome(
                         ParcelCard(
                             parcel = parcel, favorite = state.favorites.any { it.id == parcel.id },
                             choices = state.selectedParcelChoices, actions = actions,
+                            origin = state.selectedParcelOrigin,
+                            captureEnabled = state.survey.lockedReference == null && !state.survey.captureInProgress,
+                            onAddToInspection = { onAddToInspection(parcel, state.selectedParcelOrigin) },
+                            onReport = { onReport(ReportTarget.CurrentParcel(parcel, state.selectedParcelOrigin)) },
                             modifier = Modifier.verticalScroll(rememberScrollState()),
                         )
                     }

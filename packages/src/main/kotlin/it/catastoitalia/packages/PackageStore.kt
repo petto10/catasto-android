@@ -156,6 +156,7 @@ internal class PackageStore(context: Context) {
                 .put("bbox", municipality.bounds.toJson())
                 .put("built_at", municipality.builtAt)
                 .put("source_date", municipality.sourceDate)
+                .put("province_code", municipality.provinceCode)
             val home = municipalityHome(municipality.id)
             activate(home, stage, pointer)
             val installedMunicipality = readMunicipality(home, municipality.id)!!
@@ -228,6 +229,8 @@ internal class PackageStore(context: Context) {
             id, pointer.getString("name"), pointer.getJSONArray("bbox").toBounds(),
             pointer.getString("version"), pointer.getString("built_at"), gpkg, pmtiles,
             pointer.nullableString("source_date"),
+            pointer.nullableString("province_code") ?: catalog.value?.regions?.firstOrNull { it.key == id.region }
+                ?.areas?.firstOrNull { it.code == id.area }?.municipalities?.firstOrNull { it.id.code == id.code }?.provinceCode,
         )
     }
 

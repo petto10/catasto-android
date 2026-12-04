@@ -76,6 +76,7 @@ data class CatalogMunicipality internal constructor(
     val sourceDate: String?,
     internal val buildRevision: String,
     internal val contentSha256: String,
+    val provinceCode: String? = null,
 ) {
     val packageVersion: String get() = archive.version
     val downloadBytes: Long get() = archive.sizeBytes
@@ -125,6 +126,7 @@ data class InstalledMunicipality internal constructor(
     val gpkg: File,
     val pmtiles: File,
     val sourceDate: String?,
+    val provinceCode: String? = null,
 )
 
 data class InstalledGpsCatalog internal constructor(
@@ -190,6 +192,7 @@ internal object ManifestParser {
             sourceDate = sourceDate,
             buildRevision = value.getString("build_revision"),
             contentSha256 = value.getString("content_sha256").also { require(shaPattern.matches(it)) },
+            provinceCode = value.nullableString("province_code"),
         )
     }
 

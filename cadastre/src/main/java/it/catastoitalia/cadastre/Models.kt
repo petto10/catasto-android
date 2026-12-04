@@ -67,6 +67,18 @@ data class MunicipalityMatch(
 
 enum class Reliability { RELIABLE, CAUTION, AMBIGUOUS }
 
+enum class PositionReason(val reliability: Reliability) {
+    RELIABLE_INTERIOR(Reliability.RELIABLE),
+    NEAR_PARCEL_BOUNDARY(Reliability.CAUTION),
+    CATALOG_COVERAGE_UNCONFIRMED(Reliability.CAUTION),
+    MULTIPLE_COMPATIBLE_PARCELS(Reliability.AMBIGUOUS),
+    NO_COMPATIBLE_PARCEL(Reliability.AMBIGUOUS),
+    PARCEL_OUTSIDE_FIX_CENTRE(Reliability.AMBIGUOUS),
+    ADJACENT_DATA_MISSING(Reliability.AMBIGUOUS),
+    INVALID_SOURCE_GEOMETRY(Reliability.AMBIGUOUS),
+    LOW_GPS_ACCURACY(Reliability.AMBIGUOUS),
+}
+
 data class PositionAssessment(
     val status: Reliability,
     val fix: GpsFix,
@@ -74,8 +86,21 @@ data class PositionAssessment(
     val boundaryDistanceMeters: Double?,
     val missingMunicipalities: List<MunicipalityMatch>,
     val accuracyTooLow: Boolean = false,
-)
+    val reason: PositionReason? = null,
+    val uncertaintyRadiusMeters: Double = fix.accuracyMeters + DEFAULT_CARTOGRAPHY_ALLOWANCE_METERS,
+) {
+    val nearBoundary: Boolean
+        get() = boundaryDistanceMeters?.let { it <= uncertaintyRadiusMeters } == true
+}
+
+enum class FixRefinementFailure { INSUFFICIENT_SAMPLES, INSUFFICIENT_TIME_SPAN, MOVEMENT }
+
+sealed interface FixRefinement {
+    data class Success(val fix: GpsFix, val usedSamples: Int) : FixRefinement
+    data class Rejected(val reason: FixRefinementFailure) : FixRefinement
+}
 
 const val DEFAULT_CARTOGRAPHY_ALLOWANCE_METERS = 2.0
 const val CATALOG_ALLOWANCE_METERS = 25.0
 const val MAX_PARCEL_GPS_ACCURACY_METERS = 150.0
+const val FIX_REFINEMENT_MILLIS = 20_000L

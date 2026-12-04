@@ -28,11 +28,20 @@ class PublishedDataTest {
             assertEquals(parcel.key, db.candidates(interior, 0.0).single().parcel.key)
 
             val fix = GpsFix(interior, 1.0, 1)
-            assertEquals(Reliability.RELIABLE, assessPosition(fix, listOf(db), emptyList()).status)
+            val noCatalog = assessPosition(fix, listOf(db), emptyList())
+            assertEquals(PositionReason.CATALOG_COVERAGE_UNCONFIRMED, noCatalog.reason)
+            val catalogue = GpsCatalog(fixture("catalogPath")).use { it.candidates(interior, 30.0) }
+            val precise = assessPosition(fix, listOf(db), catalogue)
+            assertEquals(Reliability.RELIABLE, precise.status)
+            assertEquals(PositionReason.RELIABLE_INTERIOR, precise.reason)
+            assertEquals(3.0, precise.uncertaintyRadiusMeters, 0.0)
+            assertEquals(5.15, precise.boundaryDistanceMeters!!, 0.2)
 
             val shared = GpsFix(Coordinate(8.94062464, 45.835630120000005), 1.0, 1)
             val result = assessPosition(shared, listOf(db), emptyList())
             assertEquals(Reliability.AMBIGUOUS, result.status)
+            assertEquals(PositionReason.MULTIPLE_COMPATIBLE_PARCELS, result.reason)
+            assertTrue(result.nearBoundary)
             assertTrue(result.boundaryDistanceMeters!! < 0.10)
             assertTrue(result.candidates.map { it.parcel.reference }.containsAll(
                 listOf("A898_000400.1", "A898_000400.14"),
@@ -49,8 +58,14 @@ class PublishedDataTest {
             assertEquals(repeated.size, repeated.map { it.key.fid }.toSet().size)
             val target = db.search(ParcelQuery("F205", "", 702, "1", "0", "0"))
                 .first { it.reference == "F205_070200.1" }
-            val hits = db.candidates(Coordinate(9.193456585199701, 45.394594795), 0.0)
+            val coordinate = Coordinate(9.193456585199701, 45.394594795)
+            val hits = db.candidates(coordinate, 0.0)
             assertTrue(hits.any { it.parcel.key == target.key && it.contains })
+            val catalogue = GpsCatalog(fixture("catalogPath")).use { it.candidates(coordinate, 30.0) }
+            val assessment = assessPosition(GpsFix(coordinate, 1.0, 1), listOf(db), catalogue)
+            assertTrue(assessment.candidates.any { it.parcel.key == target.key })
+            assertEquals(Reliability.RELIABLE, assessment.status)
+            assertEquals(70.44, assessment.boundaryDistanceMeters!!, 0.4)
         }
     }
 
@@ -73,6 +88,7 @@ class PublishedDataTest {
             CadastreDatabase(fixture("bizzaronePath"), "A898", "fixture").use { db ->
                 val result = assessPosition(border, listOf(db), adjacent)
                 assertEquals(Reliability.AMBIGUOUS, result.status)
+                assertEquals(PositionReason.ADJACENT_DATA_MISSING, result.reason)
                 assertTrue(result.missingMunicipalities.any { it.cadastralCode == "L640" })
             }
         }

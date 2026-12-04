@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "CatastoItalia"
-include(":app", ":packages", ":cadastre", ":map")
+include(":app", ":packages", ":cadastre", ":map", ":survey", ":photo", ":report")

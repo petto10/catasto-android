@@ -118,12 +118,17 @@ internal fun LayersContent(state: ScreenState, actions: ScreenActions, onRoadDow
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ParcelCard(
     parcel: ParcelInfo,
     favorite: Boolean,
     choices: List<ParcelInfo>,
     actions: ScreenActions,
+    origin: ParcelOrigin,
+    captureEnabled: Boolean,
+    onAddToInspection: () -> Unit,
+    onReport: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showExport by rememberSaveable(parcel.id) { mutableStateOf(false) }
@@ -139,6 +144,7 @@ internal fun ParcelCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Text(origin.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
             IconButton(onClick = { actions.onToggleFavorite(parcel) }) {
                 Icon(
@@ -147,6 +153,15 @@ internal fun ParcelCard(
                 )
             }
             IconButton(onClick = actions.onCloseParcel) { Icon(Icons.Outlined.Close, "Chiudi scheda particella") }
+        }
+        Button(
+            onClick = { actions.survey.onPrepareCapture(CaptureStart(parcel, origin)) },
+            enabled = captureEnabled,
+            modifier = Modifier.fillMaxWidth().testTag("parcel-photo"),
+        ) {
+            Icon(Icons.Outlined.CameraAlt, contentDescription = null, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Salva mappale con foto")
         }
         if (choices.size > 1) {
             var showChoices by rememberSaveable(parcel.id) { mutableStateOf(false) }
@@ -172,6 +187,21 @@ internal fun ParcelCard(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MetricPanel(parcel.areaSquareMetres?.let { "${metric(it)} m²" } ?: "—", "Superficie geometrica", Modifier.weight(1f))
             MetricPanel(parcel.perimeterMetres?.let { "${metric(it)} m" } ?: "—", "Perimetro", Modifier.weight(1f))
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(
+                onClick = { actions.survey.onArchiveParcel(parcel, origin) },
+                modifier = Modifier.testTag("parcel-archive"),
+            ) { Text("Salva in archivio") }
+            TextButton(
+                onClick = onAddToInspection,
+                modifier = Modifier.testTag("parcel-add-inspection"),
+            ) { Text("Aggiungi a sopralluogo") }
+            TextButton(onClick = onReport, modifier = Modifier.testTag("parcel-report")) {
+                Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Genera PDF")
+            }
         }
         Text("Gli open data cartografici non riportano la superficie catastale censuaria.", style = MaterialTheme.typography.bodySmall)
         val latitude = parcel.latitude

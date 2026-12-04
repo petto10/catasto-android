@@ -21,6 +21,7 @@ data class ParcelInfo(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val invalidGeometry: Boolean = false,
+    val provinceCode: String? = null,
 )
 
 data class SearchQuery(
@@ -109,6 +110,7 @@ data class ScreenState(
     val attribution: String? = null,
     val selectedParcel: ParcelInfo? = null,
     val selectedParcelChoices: List<ParcelInfo> = emptyList(),
+    val selectedParcelOrigin: ParcelOrigin = ParcelOrigin.MANUAL,
     val searchResults: List<ParcelInfo> = emptyList(),
     val searchRunning: Boolean = false,
     val searchError: String? = null,
@@ -121,12 +123,14 @@ data class ScreenState(
     val catalogError: String? = null,
     val roadMapDownloadProgress: Float? = null,
     val message: String? = null,
+    val survey: SurveyState = SurveyState(),
 )
 
 data class ScreenActions(
     val onFinishWelcome: () -> Unit = {},
     val onSearch: (SearchQuery) -> Unit = {},
     val onSelectParcel: (ParcelInfo) -> Unit = {},
+    val onSelectGpsParcel: (ParcelInfo) -> Unit = onSelectParcel,
     val onCloseParcel: () -> Unit = {},
     val onToggleFavorite: (ParcelInfo) -> Unit = {},
     val onShareCoordinates: (ParcelInfo) -> Unit = {},
@@ -152,4 +156,5 @@ data class ScreenActions(
     val onCancelDownload: (DownloadTarget) -> Unit = {},
     val onDeleteDownload: (DownloadTarget) -> Unit = {},
     val onMessageShown: () -> Unit = {},
+    val survey: SurveyActions = SurveyActions(),
 )

@@ -499,9 +499,15 @@ private fun CreditLink(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit, supporting: String? = null) {
+internal fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    supporting: String? = null,
+    modifier: Modifier = Modifier,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+        modifier = modifier.fillMaxWidth().heightIn(min = 52.dp)
             .toggleable(value = checked, onValueChange = onCheckedChange, role = Role.Switch),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -517,7 +523,7 @@ internal fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolea
 }
 
 @Composable
-private fun PageList(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+internal fun PageList(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
             Modifier.widthIn(max = 720.dp).fillMaxHeight(),
@@ -529,7 +535,7 @@ private fun PageList(content: androidx.compose.foundation.lazy.LazyListScope.() 
 }
 
 @Composable
-private fun PageHeader(title: String, description: String? = null, onBack: (() -> Unit)? = null) {
+internal fun PageHeader(title: String, description: String? = null, onBack: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().padding(top = 5.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (onBack != null) IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Torna alla mappa") }
@@ -542,7 +548,7 @@ private fun PageHeader(title: String, description: String? = null, onBack: (() -
 }
 
 @Composable
-private fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+internal fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
@@ -554,7 +560,7 @@ private fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScop
 }
 
 @Composable
-private fun EmptyPanel(icon: ImageVector, title: String, detail: String) {
+internal fun EmptyPanel(icon: ImageVector, title: String, detail: String) {
     Panel {
         Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         Text(title, style = MaterialTheme.typography.titleMedium)
