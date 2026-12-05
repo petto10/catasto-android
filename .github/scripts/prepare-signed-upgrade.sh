@@ -2,7 +2,7 @@
 set -euo pipefail
 
 artifacts="${1:?Indicare la directory degli APK di prova}"
-baseline_commit=da8877127eebec33c0f40ecda8c53c4138d9da1d
+baseline_commit=6756c410c8212f5407a230a233f3ab9070292793
 umask 077
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/catasto-upgrade.XXXXXX")
 baseline="$work/baseline"

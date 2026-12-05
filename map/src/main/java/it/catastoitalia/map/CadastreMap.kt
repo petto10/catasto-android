@@ -1,14 +1,19 @@
 package it.catastoitalia.map
 
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
+import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -19,10 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
@@ -32,10 +37,8 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
-import org.maplibre.android.style.layers.Property
-import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
-import org.maplibre.android.style.layers.PropertyFactory.textOpacity
-import org.maplibre.android.style.layers.PropertyFactory.visibility
+import org.maplibre.android.style.layers.PropertyFactory.rasterOpacity
+import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 
 private val INITIAL_CAMERA = MapCamera(MapPoint(9.56, 45.57), 7.5, 0.0)
@@ -61,122 +64,64 @@ fun CadastreMap(
     onTap: (MapPoint) -> Unit = {},
     onCameraIdle: (MapCamera) -> Unit = {},
     onMapError: (String) -> Unit = {},
+    visible: Boolean = true,
+    orthoOpacity: Float = 1f,
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val latestTap by rememberUpdatedState(onTap)
     val latestIdle by rememberUpdatedState(onCameraIdle)
-    val latestMapError by rememberUpdatedState(onMapError)
-    val connected = rememberInternetConnection(context)
-    var nativeMap by remember(context, owner) { mutableStateOf<MapLibreMap?>(null) }
-    var viewport by remember(context, owner) { mutableStateOf<ViewArea?>(null) }
-    var renderedStyle by remember(context, owner) { mutableStateOf<RenderedMapStyle?>(null) }
+    val latestError by rememberUpdatedState(onMapError)
+    val useNetwork = onlineMaps && baseMap != BaseMap.CADASTRAL
+    val connected = rememberInternetConnection(context, visible && useNetwork)
+    val remoteBase = useNetwork && connected
+    val localRoad = offlineRoad.takeIf { baseMap == BaseMap.ROAD && !remoteBase }
     var cameraMemory by rememberSaveable(stateSaver = CameraMemorySaver) {
         mutableStateOf(CameraMemory(camera ?: INITIAL_CAMERA, null))
     }
-    val view = remember(context, owner) { createMapView(context, cameraMemory.visible) }
-    AndroidView(factory = { view }, modifier = modifier)
-
-    DisposableEffect(view, owner) {
-        val observer = MapViewLifecycle(view)
-        val errorListener = MapView.OnDidFailLoadingMapListener { message -> latestMapError(message) }
-        view.onCreate(null)
-        view.addOnDidFailLoadingMapListener(errorListener)
-        owner.lifecycle.addObserver(observer)
-        view.getMapAsync { map -> nativeMap = map }
-        onDispose {
-            owner.lifecycle.removeObserver(observer)
-            view.removeOnDidFailLoadingMapListener(errorListener)
-            observer.destroy()
-        }
-    }
-
-    val map = nativeMap
-    DisposableEffect(map) {
-        if (map == null) return@DisposableEffect onDispose { }
-        val click = MapLibreMap.OnMapClickListener { position ->
-            latestTap(position.point())
-            true
-        }
-        val idle = MapLibreMap.OnCameraIdleListener {
-            val current = map.currentCamera()
-            if (current != null) {
-                val visible = map.projection.visibleRegion.latLngBounds
-                viewport = ViewArea(
-                    MapBounds(visible.longitudeWest, visible.latitudeSouth, visible.longitudeEast, visible.latitudeNorth),
-                    current,
+    val feed = MapContent(
+        baseStyle = MapStyle(baseMap, remoteBase, localRoad, localRoad?.lastModified() ?: 0L, dark),
+        packages = packages,
+        parcels = CadastralDisplay(cadastralVisible, cadastralOpacity.coerceIn(0f, 1f), showParcels, showSheets, showLabels),
+        selection = selectionGeoJson,
+        gps = gps,
+        measurement = measurement,
+        closeMeasurement = closeMeasurement,
+        camera = camera,
+        orthoOpacity = orthoOpacity.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 1f,
+    )
+    key(owner) {
+        AndroidView(
+            factory = { viewContext ->
+                HostedMapView(
+                    context = viewContext,
+                    owner = owner,
+                    initial = cameraMemory,
+                    saveCamera = { cameraMemory = it },
+                    onTap = { latestTap(it) },
+                    onCameraIdle = { latestIdle(it) },
+                    onMapError = { latestError(it) },
                 )
-                cameraMemory = cameraMemory.copy(visible = current)
-                latestIdle(current)
-            }
-        }
-        map.addOnMapClickListener(click)
-        map.addOnCameraIdleListener(idle)
-        idle.onCameraIdle()
-        onDispose {
-            map.removeOnMapClickListener(click)
-            map.removeOnCameraIdleListener(idle)
-        }
-    }
-
-    LaunchedEffect(map, camera) {
-        if (camera != null && map != null && cameraMemory.lastCommand != camera) {
-            cameraMemory = cameraMemory.copy(lastCommand = camera)
-            val target = CameraPosition.Builder(map.cameraPosition)
-                .target(LatLng(camera.point.latitude, camera.point.longitude))
-                .zoom(camera.zoom)
-            if (camera.bearing != null) target.bearing(camera.bearing)
-            map.moveCamera(CameraUpdateFactory.newCameraPosition(target.build()))
-        }
-    }
-
-    val activePackages = remember(packages, viewport) { visiblePackages(packages, viewport) }
-    val localRoadModified = offlineRoad?.lastModified() ?: 0L
-    val styleSpec = remember(activePackages, baseMap, onlineMaps, connected, offlineRoad, localRoadModified, dark) {
-        MapStyle(activePackages, baseMap, onlineMaps && connected, offlineRoad, localRoadModified, dark)
-    }
-    LaunchedEffect(map, styleSpec) {
-        if (map != null) {
-            renderedStyle = null
-            map.setStyle(Style.Builder().fromJson(styleSpec.json())) { style ->
-                renderedStyle = RenderedMapStyle(style, styleSpec.packages)
-            }
-        }
-    }
-
-    val activeStyle = renderedStyle
-    val opacity = cadastralOpacity.coerceIn(0f, 1f)
-    LaunchedEffect(activeStyle, cadastralVisible, opacity, showParcels, showSheets, showLabels) {
-        if (activeStyle != null) {
-            val style = activeStyle.style
-            for (pkg in activeStyle.packages) {
-                style.getLayer(parcelOutline(pkg.key))?.setProperties(
-                    visibility(layerVisibility(cadastralVisible && showParcels)), lineOpacity(opacity * 0.83f),
-                )
-                style.getLayer(parcelLine(pkg.key))?.setProperties(
-                    visibility(layerVisibility(cadastralVisible && showParcels)), lineOpacity(opacity),
-                )
-                style.getLayer(sheetLine(pkg.key))?.setProperties(
-                    visibility(layerVisibility(cadastralVisible && showSheets)), lineOpacity(opacity),
-                )
-                style.getLayer(parcelLabel(pkg.key))?.setProperties(
-                    visibility(layerVisibility(cadastralVisible && showLabels)), textOpacity(opacity),
-                )
-            }
-        }
-    }
-    LaunchedEffect(activeStyle, selectionGeoJson, cadastralVisible) {
-        val geometry = selectionGeoJson.takeIf { cadastralVisible } ?: EMPTY_COLLECTION
-        activeStyle?.style?.getSourceAs<GeoJsonSource>(SELECTION_SOURCE)?.setGeoJson(geometry)
-    }
-    LaunchedEffect(activeStyle, gps) {
-        activeStyle?.style?.getSourceAs<GeoJsonSource>(GPS_SOURCE)?.setGeoJson(gps.geoJson())
-    }
-    LaunchedEffect(activeStyle, measurement, closeMeasurement) {
-        activeStyle?.style?.getSourceAs<GeoJsonSource>(MEASUREMENT_SOURCE)
-            ?.setGeoJson(measurementGeoJson(measurement, closeMeasurement))
+            },
+            modifier = modifier,
+            onReset = null,
+            onRelease = HostedMapView::release,
+            update = { it.update(visible, feed) },
+        )
     }
 }
+
+private data class MapContent(
+    val baseStyle: MapStyle,
+    val packages: List<MapPackage>,
+    val parcels: CadastralDisplay,
+    val selection: String?,
+    val gps: MapGps?,
+    val measurement: List<MapPoint>,
+    val closeMeasurement: Boolean,
+    val camera: MapCamera?,
+    val orthoOpacity: Float,
+)
 
 private data class CameraMemory(val visible: MapCamera, val lastCommand: MapCamera?)
 
@@ -197,19 +142,254 @@ private fun List<Any>.cameraAt(offset: Int) = MapCamera(
     this[offset + 4] as Long,
 )
 
+/** Keeps all calls to MapLibre on the UI thread, within the lifetime of one AndroidView. */
+private class HostedMapView(
+    context: Context,
+    private val owner: LifecycleOwner,
+    initial: CameraMemory,
+    private val saveCamera: (CameraMemory) -> Unit,
+    private val onTap: (MapPoint) -> Unit,
+    private val onCameraIdle: (MapCamera) -> Unit,
+    private val onMapError: (String) -> Unit,
+) : MapView(context, mapOptions(context, initial.visible)), DefaultLifecycleObserver {
+    private val handler = Handler(Looper.getMainLooper())
+    private var renderQueued = false
+    private val updateMap = Runnable {
+        renderQueued = false
+        render()
+    }
+    private var nativeMap: MapLibreMap? = null
+    private var desired: MapContent? = null
+    private var visibleTab = false
+    private var attached = false
+    private var released = false
+    private var started = false
+    private var resumed = false
+    private var viewport: ViewArea? = null
+    private var memory = initial
+    private var requestedStyle: MapStyle? = null
+    private var loadingStyle = false
+    private var rendered: LiveStyle? = null
+    private var lastPackages: List<MapPackage>? = null
+    private var lastViewport: ViewArea? = null
+    private var nearby: List<MapPackage> = emptyList()
+    private val tapListener = MapLibreMap.OnMapClickListener { coordinate ->
+        if (resumed && !released) onTap(coordinate.point())
+        true
+    }
+    private val idleListener = MapLibreMap.OnCameraIdleListener { recordViewport(notify = true) }
+    private val errorListener = OnDidFailLoadingMapListener {
+        if (!released && loadingStyle) {
+            loadingStyle = false
+            rendered = null
+            if (resumed && requestedStyle == desired?.baseStyle) {
+                onMapError("Impossibile caricare lo stile della mappa.")
+            }
+            requestRender()
+        }
+    }
+    private val memoryCallbacks = object : ComponentCallbacks2 {
+        @Suppress("OVERRIDE_DEPRECATION")
+        override fun onLowMemory() { if (!released) this@HostedMapView.onLowMemory() }
+        override fun onConfigurationChanged(newConfig: Configuration) = Unit
+        @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+        override fun onTrimMemory(level: Int) {
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) onLowMemory()
+        }
+    }
+
+    init {
+        onCreate(null)
+        addOnDidFailLoadingMapListener(errorListener)
+        owner.lifecycle.addObserver(this)
+        context.applicationContext.registerComponentCallbacks(memoryCallbacks)
+        getMapAsync { map ->
+            if (released) return@getMapAsync
+            nativeMap = map
+            map.addOnMapClickListener(tapListener)
+            map.addOnCameraIdleListener(idleListener)
+            requestRender()
+        }
+    }
+
+    fun update(visible: Boolean, content: MapContent) {
+        if (released) return
+        visibleTab = visible
+        desired = content
+        // The texture stays attached while another tab is open. It doesn't render or receive touches there.
+        visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        syncLifecycle(owner.lifecycle.currentState)
+        requestRender()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        attached = true
+        syncLifecycle(owner.lifecycle.currentState)
+    }
+
+    override fun onDetachedFromWindow() {
+        attached = false
+        syncLifecycle(owner.lifecycle.currentState)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(width: Int, height: Int, oldWidth: Int, oldHeight: Int) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight)
+        viewport = null
+        requestRender()
+    }
+
+    override fun onStart(owner: LifecycleOwner) = syncLifecycle(Lifecycle.State.STARTED)
+    override fun onResume(owner: LifecycleOwner) = syncLifecycle(Lifecycle.State.RESUMED)
+    override fun onPause(owner: LifecycleOwner) = syncLifecycle(Lifecycle.State.STARTED)
+    override fun onStop(owner: LifecycleOwner) = syncLifecycle(Lifecycle.State.CREATED)
+    override fun onDestroy(owner: LifecycleOwner) = release()
+
+    private fun syncLifecycle(state: Lifecycle.State) {
+        if (released) return
+        val shouldStart = attached && visibleTab && state.isAtLeast(Lifecycle.State.STARTED)
+        val shouldResume = shouldStart && state.isAtLeast(Lifecycle.State.RESUMED)
+        if (shouldStart && !started) {
+            started = true
+            onStart()
+        }
+        if (shouldResume && !resumed) {
+            resumed = true
+            onResume()
+            requestRender()
+        }
+        if (!shouldResume && resumed) {
+            resumed = false
+            handler.removeCallbacks(updateMap)
+            renderQueued = false
+            onPause()
+        }
+        if (!shouldStart && started) {
+            started = false
+            onStop()
+        }
+    }
+
+    fun release() {
+        if (released) return
+        syncLifecycle(Lifecycle.State.DESTROYED)
+        released = true
+        handler.removeCallbacks(updateMap)
+        owner.lifecycle.removeObserver(this)
+        context.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
+        nativeMap?.removeOnMapClickListener(tapListener)
+        nativeMap?.removeOnCameraIdleListener(idleListener)
+        removeOnDidFailLoadingMapListener(errorListener)
+        nativeMap = null
+        desired = null
+        rendered = null
+        onDestroy()
+    }
+
+    private fun requestRender() {
+        if (released || !resumed || renderQueued) return
+        renderQueued = true
+        handler.post(updateMap)
+    }
+
+    private fun render() {
+        if (released || !resumed || width == 0 || height == 0) return
+        val map = nativeMap ?: return
+        val content = desired ?: return
+        val camera = content.camera
+        if (camera != null && memory.lastCommand != camera) {
+            memory = memory.copy(lastCommand = camera)
+            saveCamera(memory)
+            val target = CameraPosition.Builder(map.cameraPosition)
+                .target(LatLng(camera.point.latitude, camera.point.longitude)).zoom(camera.zoom)
+            camera.bearing?.let(target::bearing)
+            map.moveCamera(CameraUpdateFactory.newCameraPosition(target.build()))
+        }
+        if (viewport == null) recordViewport(notify = false)
+        if (loadingStyle) return
+        if (requestedStyle != content.baseStyle) {
+            rendered = null
+            requestedStyle = content.baseStyle
+            loadingStyle = true
+            map.setStyle(Style.Builder().fromJson(content.baseStyle.json())) { style ->
+                if (!released && map === nativeMap && map.style === style) {
+                    loadingStyle = false
+                    rendered = LiveStyle(style, content.baseStyle)
+                    // MapLibre clears its style callback after it returns.
+                    requestRender()
+                }
+            }
+            return
+        }
+        val current = rendered?.takeIf { it.style === map.style } ?: return
+        if (lastPackages != content.packages || lastViewport != viewport) {
+            lastPackages = content.packages
+            lastViewport = viewport
+            nearby = visiblePackages(content.packages, viewport)
+        }
+        current.update(content, nearby)
+    }
+
+    private fun recordViewport(notify: Boolean) {
+        val map = nativeMap ?: return
+        if (released || !resumed || width == 0 || height == 0) return
+        val position = map.cameraPosition
+        val target = position.target ?: return
+        val camera = MapCamera(target.point(), position.zoom, position.bearing)
+        val visible = map.projection.visibleRegion.latLngBounds
+        val updated = ViewArea(
+            MapBounds(visible.longitudeWest, visible.latitudeSouth, visible.longitudeEast, visible.latitudeNorth),
+            camera,
+        )
+        if (viewport == updated) return
+        viewport = updated
+        memory = memory.copy(visible = camera)
+        saveCamera(memory)
+        if (notify) {
+            onCameraIdle(camera)
+            requestRender()
+        }
+    }
+}
+
+private class LiveStyle(val style: Style, configuration: MapStyle) {
+    private val sources = CadastralSources(style, configuration.dark, configuration.baseMap == BaseMap.SATELLITE)
+    private var previous: MapContent? = null
+
+    fun update(content: MapContent, nearby: List<MapPackage>) {
+        sources.update(nearby, content.parcels)
+        val old = previous
+        if (old?.orthoOpacity != content.orthoOpacity) {
+            style.getLayerAs<RasterLayer>(AGEA_LAYER)?.setProperties(rasterOpacity(content.orthoOpacity))
+        }
+        if (old?.selection != content.selection || old?.parcels?.visible != content.parcels.visible) {
+            val geometry = content.selection.takeIf { content.parcels.visible } ?: EMPTY_COLLECTION
+            style.getSourceAs<GeoJsonSource>(SELECTION_SOURCE)?.setGeoJson(geometry)
+        }
+        if (old?.gps != content.gps) style.getSourceAs<GeoJsonSource>(GPS_SOURCE)?.setGeoJson(content.gps.geoJson())
+        if (old?.measurement != content.measurement || old.closeMeasurement != content.closeMeasurement) {
+            style.getSourceAs<GeoJsonSource>(MEASUREMENT_SOURCE)
+                ?.setGeoJson(measurementGeoJson(content.measurement, content.closeMeasurement))
+        }
+        previous = content
+    }
+}
+
 private data class ViewArea(val bounds: MapBounds, val camera: MapCamera)
-private data class RenderedMapStyle(val style: Style, val packages: List<MapPackage>)
 
 private fun visiblePackages(packages: List<MapPackage>, viewport: ViewArea?): List<MapPackage> {
     if (viewport == null || viewport.camera.zoom < 10.5) return emptyList()
     val expandedView = viewport.bounds.padded()
     val location = viewport.camera.point
     return packages.asSequence()
-        .filter { it.file.isFile && (it.bounds?.intersects(expandedView) != false) }
+        .filter { it.bounds?.intersects(expandedView) != false }
         .distinctBy(MapPackage::key)
         .sortedBy { pkg ->
             pkg.bounds?.center?.let {
-                (it.longitude - location.longitude).pow(2) + (it.latitude - location.latitude).pow(2)
+                val dx = it.longitude - location.longitude
+                val dy = it.latitude - location.latitude
+                dx * dx + dy * dy
             } ?: 0.0
         }
         .take(64)
@@ -217,87 +397,45 @@ private fun visiblePackages(packages: List<MapPackage>, viewport: ViewArea?): Li
         .toList()
 }
 
-private fun createMapView(context: Context, initialCamera: MapCamera): MapView {
+private fun mapOptions(context: Context, initialCamera: MapCamera): MapLibreMapOptions {
     MapLibre.getInstance(context.applicationContext)
     val density = context.resources.displayMetrics.density
-    return MapView(
-        context,
-        MapLibreMapOptions.createFromAttributes(context)
-            .textureMode(true)
-            .logoEnabled(false)
-            .compassEnabled(true)
-            .compassFadesWhenFacingNorth(false)
-            .compassGravity(Gravity.TOP or Gravity.START)
-            .compassMargins(intArrayOf((16 * density).roundToInt(), (128 * density).roundToInt(), 0, 0))
-            .attributionGravity(Gravity.BOTTOM or Gravity.END)
-            .camera(
-                CameraPosition.Builder()
-                    .target(LatLng(initialCamera.point.latitude, initialCamera.point.longitude))
-                    .zoom(initialCamera.zoom)
-                    .bearing(initialCamera.bearing ?: 0.0)
-                    .build(),
-            ),
-    )
-}
-
-private class MapViewLifecycle(private val view: MapView) : DefaultLifecycleObserver {
-    private var started = false
-    private var resumed = false
-    private var destroyed = false
-
-    override fun onStart(owner: LifecycleOwner) {
-        if (!started && !destroyed) {
-            view.onStart()
-            started = true
-        }
-    }
-
-    override fun onResume(owner: LifecycleOwner) {
-        if (!resumed && !destroyed) {
-            view.onResume()
-            resumed = true
-        }
-    }
-
-    override fun onPause(owner: LifecycleOwner) {
-        if (resumed) {
-            view.onPause()
-            resumed = false
-        }
-    }
-
-    override fun onStop(owner: LifecycleOwner) {
-        if (started) {
-            view.onStop()
-            started = false
-        }
-    }
-
-    fun destroy() {
-        if (destroyed) return
-        if (resumed) view.onPause()
-        if (started) view.onStop()
-        view.onDestroy()
-        destroyed = true
-    }
+    return MapLibreMapOptions.createFromAttributes(context)
+        .textureMode(true)
+        .logoEnabled(false)
+        .compassEnabled(true)
+        .compassFadesWhenFacingNorth(false)
+        .compassGravity(Gravity.TOP or Gravity.START)
+        .compassMargins(intArrayOf((16 * density).roundToInt(), (128 * density).roundToInt(), 0, 0))
+        .attributionGravity(Gravity.BOTTOM or Gravity.END)
+        .camera(
+            CameraPosition.Builder()
+                .target(LatLng(initialCamera.point.latitude, initialCamera.point.longitude))
+                .zoom(initialCamera.zoom)
+                .bearing(initialCamera.bearing ?: 0.0)
+                .build(),
+        )
 }
 
 @Composable
-private fun rememberInternetConnection(context: Context): Boolean {
+private fun rememberInternetConnection(context: Context, active: Boolean): Boolean {
     val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
     var connected by remember(manager) { mutableStateOf(manager.isOnline()) }
-    DisposableEffect(manager) {
+    DisposableEffect(manager, active) {
+        if (!active) return@DisposableEffect onDispose { }
+        val handler = Handler(Looper.getMainLooper())
+        val refresh = Runnable { connected = manager.isOnline() }
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { connected = manager.isOnline() }
-            override fun onLost(network: Network) { connected = manager.isOnline() }
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                connected = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            }
+            override fun onAvailable(network: Network) { handler.post(refresh) }
+            override fun onLost(network: Network) { handler.post(refresh) }
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { handler.post(refresh) }
         }
-        manager.registerDefaultNetworkCallback(callback)
-        connected = manager.isOnline()
-        onDispose { manager.unregisterNetworkCallback(callback) }
+        manager.registerDefaultNetworkCallback(callback, handler)
+        refresh.run()
+        onDispose {
+            manager.unregisterNetworkCallback(callback)
+            handler.removeCallbacks(refresh)
+        }
     }
     return connected
 }
@@ -309,8 +447,3 @@ private fun ConnectivityManager.isOnline(): Boolean {
 }
 
 private fun LatLng.point() = MapPoint(longitude, latitude)
-
-private fun MapLibreMap.currentCamera(): MapCamera? =
-    cameraPosition.target?.let { MapCamera(it.point(), cameraPosition.zoom, cameraPosition.bearing) }
-
-private fun layerVisibility(show: Boolean): String = if (show) Property.VISIBLE else Property.NONE

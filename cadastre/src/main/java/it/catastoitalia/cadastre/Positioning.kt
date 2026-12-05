@@ -67,6 +67,7 @@ internal fun positionReason(
 
 private const val SAMPLE_INTERVAL_MILLIS = 1_000L
 private const val MIN_SAMPLE_SPAN_MILLIS = 10_000L
+private const val MAX_FINAL_SAMPLE_GAP_MILLIS = 5_000L
 private const val MIN_SAMPLES = 3
 
 /**
@@ -75,11 +76,11 @@ private const val MIN_SAMPLES = 3
  * the acquisition is treated as movement, including a shift between two clusters.
  * The reported radius encloses the input accuracy discs retained in the estimate.
  */
-fun refineFix(samples: List<GpsFix>): FixRefinement {
-    val latest = samples.maxOfOrNull { it.elapsedMillis } ?: return insufficientSamples()
-    val start = (latest - FIX_REFINEMENT_MILLIS).coerceAtLeast(0)
+fun refineFix(samples: List<GpsFix>, acquisitionEndedAtMillis: Long? = null): FixRefinement {
+    val end = acquisitionEndedAtMillis ?: samples.maxOfOrNull { it.elapsedMillis } ?: return insufficientSamples()
+    val start = (end - FIX_REFINEMENT_MILLIS).coerceAtLeast(0)
     val fixes = samples.asSequence()
-        .filter { it.elapsedMillis >= start && it.accuracyMeters <= MAX_PARCEL_GPS_ACCURACY_METERS }
+        .filter { it.elapsedMillis in start..end && it.accuracyMeters <= MAX_PARCEL_GPS_ACCURACY_METERS }
         .groupBy { (it.elapsedMillis - start) / SAMPLE_INTERVAL_MILLIS }
         .values.map { interval -> interval.minBy { it.accuracyMeters } }
         .sortedBy { it.elapsedMillis }
@@ -108,6 +109,9 @@ fun refineFix(samples: List<GpsFix>): FixRefinement {
     val threshold = max(medianDistance + 3 * max(1.0, dispersion), 1.5 * medianAccuracy)
     val retained = points.filterIndexed { index, _ -> displacement[index] <= threshold }
     if (retained.size < MIN_SAMPLES) return insufficientSamples()
+    if (end - retained.last().fix.elapsedMillis > MAX_FINAL_SAMPLE_GAP_MILLIS) {
+        return FixRefinement.Rejected(FixRefinementFailure.STALE_OBSERVATIONS)
+    }
     if (retained.last().fix.elapsedMillis - retained.first().fix.elapsedMillis < MIN_SAMPLE_SPAN_MILLIS) {
         return FixRefinement.Rejected(FixRefinementFailure.INSUFFICIENT_TIME_SPAN)
     }

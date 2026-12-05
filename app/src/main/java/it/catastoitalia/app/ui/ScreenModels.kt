@@ -6,6 +6,10 @@ enum class MeasureMode { NONE, DISTANCE, AREA }
 enum class ExportFormat { KML, GPX, GEOJSON }
 enum class PositionCertainty { RELIABLE, BORDER, CAUTION_GENERIC, AMBIGUOUS }
 
+enum class GpsSignal {
+    SEARCHING, GOOD, LIMITED, WEAK, INSUFFICIENT, UNSTABLE, NO_RECENT_FIX, PRECISE_PERMISSION_REQUIRED, UNAVAILABLE,
+}
+
 data class ParcelInfo(
     val id: String,
     val municipality: String,
@@ -81,6 +85,7 @@ data class LocationStatus(
     val resampleResult: String? = null,
     val suggestion: DownloadItem? = null,
     val nearBoundary: Boolean = false,
+    val signal: GpsSignal? = null,
 )
 
 data class MeasurementReading(
@@ -99,6 +104,7 @@ data class MapPreferences(
     val headingUp: Boolean = false,
     val offlineRoadMapName: String? = null,
     val onlineBasemaps: Boolean = true,
+    val orthoOpacity: Float = 1f,
 )
 
 data class ScreenState(

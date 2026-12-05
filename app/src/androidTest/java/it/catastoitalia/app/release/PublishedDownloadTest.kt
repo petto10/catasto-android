@@ -3,11 +3,7 @@ package it.catastoitalia.app.release
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.RectF
-import android.os.Handler
-import android.os.Looper
-import android.view.PixelCopy
-import android.view.View
-import android.view.ViewGroup
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -24,29 +20,29 @@ import it.catastoitalia.packages.DownloadTarget
 import it.catastoitalia.packages.MunicipalityId
 import it.catastoitalia.packages.OfflinePackages
 import java.io.DataInputStream
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
-import org.maplibre.android.maps.MapView
 
 @RunWith(AndroidJUnit4::class)
 class PublishedDownloadTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
     private val checks = listOf(
         PublishedParcel("CO", "A898", 4, "1", "A898_000400.1", Coordinate(8.940744843221141, 45.835586)),
         PublishedParcel("MI", "F205", 390, "H", "F205_039000.H", Coordinate(9.191, 45.4641)),
@@ -104,7 +100,7 @@ class PublishedDownloadTest {
             downloadOfflineRoad(roadDownloadArea(MapPoint(milano.longitude, milano.latitude)), roadFile)
             assertTrue("Archivio stradale vuoto", roadFile.length() > 127)
         }
-        verifyNativeRendering(context, checks, "F205".takeIf { testRoad })
+        verifyNativeRendering(context, checks, "F205".takeIf { testRoad }, checkNavigation = true)
 
         val bizzarone = MunicipalityId(lombardy.key, "CO", "A898")
         offline.remove(bizzarone)
@@ -112,7 +108,12 @@ class PublishedDownloadTest {
         assertTrue(offline.installed.value.any { it.id.code == "F205" })
     }
 
-    private suspend fun verifyNativeRendering(context: Context, checks: List<PublishedParcel>, roadCoverage: String?) {
+    private suspend fun verifyNativeRendering(
+        context: Context,
+        checks: List<PublishedParcel>,
+        roadCoverage: String?,
+        checkNavigation: Boolean = false,
+    ) {
         val preferences = context.getSharedPreferences("catasto", Context.MODE_PRIVATE)
         val initialSettings = preferences.all
         preferences.edit().putBoolean("benvenuto", true).putBoolean("basi_online", false)
@@ -121,54 +122,64 @@ class PublishedDownloadTest {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 for (check in checks) {
                     var map: MapLibreMap? = null
-                    var mapView: MapView? = null
+                    var requestedMap = false
                     var moved = false
-                    var frameDrawn = false
-                    val frameListener = MapView.OnDidFinishRenderingFrameListener { complete, _, _ ->
-                        if (moved && complete) frameDrawn = true
-                    }
+                    var lastStatus = "vista cartografica assente"
                     val requireRoad = roadCoverage == check.code
                     try {
-                        withTimeout(120_000) {
+                        withTimeout(60_000) {
                             var matchingChecks = 0
                             while (matchingChecks < 2) {
+                                // The Compose rule advances recompositions when synchronized. Polling only
+                                // the native view can leave the installed package state waiting for a frame.
+                                compose.waitForIdle()
                                 var featuresVisible = false
                                 scenario.onActivity { activity ->
-                                    val view = activity.window.decorView.findMapView() ?: return@onActivity
-                                    if (mapView == null) {
-                                        mapView = view
-                                        view.addOnDidFinishRenderingFrameListener(frameListener)
+                                    val view = activity.window.decorView.findNativeMapView() ?: return@onActivity
+                                    lastStatus = "vista ${view.width}×${view.height}, attesa mappa nativa"
+                                    if (!requestedMap) {
+                                        requestedMap = true
                                         view.getMapAsync { map = it }
                                     }
                                     val nativeMap = map ?: return@onActivity
+                                    lastStatus = "mappa nativa pronta, attesa stile"
+                                    val style = nativeMap.style ?: return@onActivity
                                     if (!moved && view.width > 0 && view.height > 0) {
                                         val point = check.coordinate
                                         moved = true
                                         nativeMap.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(point.latitude, point.longitude), 17.0))
+                                        return@onActivity
                                     }
-                                    val style = nativeMap.style ?: return@onActivity
                                     val viewBounds = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
                                     val parcelLayers = style.layers
                                         .filter { it.id.endsWith("-parcels") && check.code in it.id }
                                         .map { it.id }
                                         .toTypedArray()
-                                    featuresVisible = frameDrawn && parcelLayers.isNotEmpty() &&
-                                        nativeMap.queryRenderedFeatures(viewBounds, *parcelLayers).isNotEmpty() &&
-                                        (!requireRoad || nativeMap.queryRenderedFeatures(viewBounds, "road-street").isNotEmpty())
+                                    val parcelFeatures = if (parcelLayers.isEmpty()) 0 else
+                                        nativeMap.queryRenderedFeatures(viewBounds, *parcelLayers).size
+                                    val roadRendered = !requireRoad ||
+                                        nativeMap.queryRenderedFeatures(viewBounds, "road-street").isNotEmpty()
+                                    val sources = style.sources.filter { it.id.startsWith("cat-") }.map { it.id }
+                                    lastStatus = "zoom ${nativeMap.cameraPosition.zoom}, sorgenti $sources, " +
+                                        "livelli particelle ${parcelLayers.size}, geometrie renderizzate $parcelFeatures, strade $roadRendered"
+                                    featuresVisible = parcelFeatures > 0 && roadRendered
                                 }
                                 matchingChecks = if (featuresVisible) matchingChecks + 1 else 0
                                 if (matchingChecks < 2) delay(250)
                             }
                         }
-                    } finally {
-                        scenario.onActivity { mapView?.removeOnDidFinishRenderingFrameListener(frameListener) }
+                    } catch (error: TimeoutCancellationException) {
+                        throw AssertionError("Rendering PMTiles ${check.code} non verificato dopo 60 s. $lastStatus", error)
                     }
-                    val bitmap = captureWindow(scenario)
+                    val bitmap = captureMapWindow(scenario)
                     val directory = context.filesDir.resolve("evidence").apply { mkdirs() }
                     directory.resolve("${check.code}-mappa.png").outputStream().use { output ->
                         assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
                     }
                     bitmap.recycle()
+                }
+                if (checkNavigation) {
+                    verifyMapNavigationStress(scenario, compose, checks.first().coordinate, checks.last().coordinate)
                 }
             }
         } finally {
@@ -182,34 +193,6 @@ class PublishedDownloadTest {
             }
             edit.commit()
         }
-    }
-
-    private suspend fun captureWindow(scenario: ActivityScenario<MainActivity>): Bitmap = withTimeout(10_000) {
-        suspendCancellableCoroutine { continuation ->
-            scenario.onActivity { activity ->
-                val window = activity.window
-                val decor = window.decorView
-                val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
-                PixelCopy.request(window, bitmap, { result ->
-                    if (result == PixelCopy.SUCCESS && continuation.isActive) {
-                        continuation.resume(bitmap)
-                    } else {
-                        bitmap.recycle()
-                        if (continuation.isActive) {
-                            continuation.resumeWithException(AssertionError("Cattura della finestra non riuscita: $result"))
-                        }
-                    }
-                }, Handler(Looper.getMainLooper()))
-            }
-        }
-    }
-
-    private fun View.findMapView(): MapView? {
-        if (this is MapView) return this
-        if (this is ViewGroup) {
-            for (index in 0 until childCount) getChildAt(index).findMapView()?.let { return it }
-        }
-        return null
     }
 
     private suspend fun <T> awaitInstall(

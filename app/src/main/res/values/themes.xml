@@ -1,0 +1,15 @@
+<resources>
+    <color name="catasto_icon_background">#004C44</color>
+    <color name="catasto_launch_background">#E5EDE5</color>
+    <bool name="catasto_launch_light_status">true</bool>
+
+    <style name="Theme.CatastoItalia" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">@color/catasto_launch_background</item>
+        <item name="android:windowLightStatusBar">@bool/catasto_launch_light_status</item>
+    </style>
+
+    <style name="Theme.CatastoItalia.Launch" parent="Theme.CatastoItalia">
+        <item name="android:windowBackground">@drawable/catasto_launch_window</item>
+    </style>
+</resources>

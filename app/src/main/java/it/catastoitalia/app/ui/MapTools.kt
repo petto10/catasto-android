@@ -43,7 +43,7 @@ internal fun formatBytes(bytes: Long): String = when {
 
 private val BaseMap.title: String get() = when (this) {
     BaseMap.ROAD -> "Stradale"
-    BaseMap.SATELLITE -> "Satellitare"
+    BaseMap.SATELLITE -> "Ortofoto AGEA"
     BaseMap.CADASTRE -> "Solo catasto"
 }
 
@@ -84,6 +84,14 @@ internal fun LayersContent(state: ScreenState, actions: ScreenActions, onRoadDow
                 }
             }
         }
+        if (preferences.baseMap == BaseMap.SATELLITE) {
+            Text(
+                if (preferences.onlineBasemaps) "Riprese aeree 2024 disponibili online, anche in Lombardia. Fuori copertura la base è neutra. Per vedere le strade, scegli Stradale."
+                else "Attiva le mappe di base online nelle impostazioni per vedere le ortofoto.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         ToggleRow("Confini delle particelle", preferences.showParcels, {
             actions.onMapPreferences(preferences.copy(showParcels = it))
         })
@@ -102,6 +110,20 @@ internal fun LayersContent(state: ScreenState, actions: ScreenActions, onRoadDow
                 value = preferences.opacity.coerceIn(0f, 1f),
                 onValueChange = { actions.onMapPreferences(preferences.copy(opacity = it)) },
             )
+        }
+        if (preferences.baseMap == BaseMap.SATELLITE) {
+            Column {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Opacità ortofoto", style = MaterialTheme.typography.titleSmall)
+                    Text("${(preferences.orthoOpacity * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                }
+                Slider(
+                    value = preferences.orthoOpacity,
+                    onValueChange = { actions.onMapPreferences(preferences.copy(orthoOpacity = it)) },
+                    enabled = preferences.onlineBasemaps,
+                    modifier = Modifier.testTag("ortho-opacity"),
+                )
+            }
         }
         HorizontalDivider()
         ToggleRow("Segui la bussola", preferences.headingUp, {
@@ -326,6 +348,18 @@ private fun LocationStatus.dotColor(): Color = when (certainty) {
     null -> Color(0xFF438CDC)
 }
 
+private fun GpsSignal.description(): String = when (this) {
+    GpsSignal.SEARCHING -> "Ricerca del segnale GPS…"
+    GpsSignal.GOOD -> "Qualità GPS buona"
+    GpsSignal.LIMITED -> "Qualità GPS limitata"
+    GpsSignal.WEAK -> "Segnale GPS debole. La posizione può oscillare."
+    GpsSignal.INSUFFICIENT -> "Precisione GPS insufficiente per individuare una particella."
+    GpsSignal.UNSTABLE -> "Posizione GPS instabile. Attendi una nuova rilevazione."
+    GpsSignal.NO_RECENT_FIX -> "Segnale GPS assente o non recente."
+    GpsSignal.PRECISE_PERMISSION_REQUIRED -> "Abilita la posizione precisa per identificare la particella."
+    GpsSignal.UNAVAILABLE -> "GPS non disponibile."
+}
+
 @Composable
 internal fun LocationSummary(location: LocationStatus, onClick: () -> Unit) {
     Surface(
@@ -357,6 +391,9 @@ internal fun LocationSummary(location: LocationStatus, onClick: () -> Unit) {
                 !location.message.isNullOrBlank() -> Text(location.message, style = MaterialTheme.typography.bodySmall)
                 !location.municipality.isNullOrBlank() -> Text(location.municipality, style = MaterialTheme.typography.bodySmall)
             }
+            location.signal?.takeIf { it.description() != location.message }?.let {
+                Text(it.description(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             location.resampleProgress?.let {
                 LinearProgressIndicator(progress = { it.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             }
@@ -385,6 +422,9 @@ internal fun LocationDetails(
             Text("Catalogo comunale Istat, CC BY 4.0", style = MaterialTheme.typography.labelSmall)
         }
         location.message?.let { Text(it) }
+        location.signal?.takeIf { it.description() != location.message }?.let {
+            Text(it.description(), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MetricPanel(location.precisionMetres?.let { "± ${metric(it)} m" } ?: "—", "Precisione GPS stimata", Modifier.weight(1f))
             MetricPanel(location.borderMetres?.let { "${metric(it)} m" } ?: "—", "Distanza dal confine", Modifier.weight(1f))
@@ -407,7 +447,9 @@ internal fun LocationDetails(
         }
         if (location.active) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = onSample, enabled = progress == null) { Text("Nuova rilevazione") }
+                val canMeasure = progress == null && location.signal != GpsSignal.PRECISE_PERMISSION_REQUIRED &&
+                    location.signal != GpsSignal.UNAVAILABLE
+                FilledTonalButton(onClick = onSample, enabled = canMeasure) { Text("Nuova rilevazione") }
                 TextButton(onClick = onStop) { Text("Ferma GPS") }
             }
         }

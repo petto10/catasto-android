@@ -47,6 +47,6 @@ L’APK debug si trova in `app/build/outputs/apk/debug/app-debug.apk`. La CI pub
 - Cartografia catastale © Agenzia delle Entrate, CC BY 4.0. Elaborazione e distribuzione dei pacchetti a cura di Catasto Data. [Fonte e attribuzioni](https://github.com/petto10/catasto-data/blob/main/DATA-LICENSE.md)
 - Indice GPS regionale da Istat, CC BY 4.0. I confini amministrativi generalizzati possono differire dai confini catastali. [Licenza Istat](https://www.istat.it/note-legali/)
 - Base stradale OpenFreeMap © OpenMapTiles, dati © OpenStreetMap contributors. I download locali si applicano ai tasselli disponibili per l’area scelta, entro i limiti del servizio. [Condizioni OpenFreeMap](https://openfreemap.org/tos/), [licenza OpenStreetMap](https://www.openstreetmap.org/copyright)
-- Base satellitare Sentinel-2 cloudless 2016, © EOX IT Services GmbH, con dati Copernicus Sentinel modificati. [Licenza e condizioni EOX](https://cloudless.eox.at/documentation/faq/)
+- Ortofoto online del volo 2024 per la Lombardia e le altre aree rilevate, MASAF / AGEA, CC BY 4.0. [Copertura, licenza e servizio](docs/base-satellitare.md)
 
 Il [contratto dati](docs/contratto-dati.md), le [note su riservatezza e limiti](docs/privacy-e-limiti.md) e i [criteri di verifica della 0.2](docs/verifica-v0.2.md) documentano il comportamento della versione Alpha. Il [resoconto della base 0.1](docs/verifica-alpha.md) conserva le prove precedenti.

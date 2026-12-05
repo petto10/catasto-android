@@ -29,7 +29,7 @@ class SurveyScreenTest {
                 CatastoScreen(
                     state = ScreenState(),
                     actions = ScreenActions(survey = SurveyActions(onSaveInspection = { _, draft -> saved = draft })),
-                ) { modifier -> Box(modifier) }
+                ) { modifier, shown -> if (shown) Box(modifier) }
             }
         }
 

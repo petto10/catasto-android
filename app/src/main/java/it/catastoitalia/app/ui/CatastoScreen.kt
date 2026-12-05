@@ -1,6 +1,7 @@
 package it.catastoitalia.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,7 +14,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -34,7 +34,7 @@ private val mainDestinations = Destination.entries.filter { it != Destination.SE
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (Modifier) -> Unit) {
+fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (Modifier, Boolean) -> Unit) {
     var destination by rememberSaveable { mutableStateOf(Destination.MAP) }
     var showLayers by rememberSaveable { mutableStateOf(false) }
     var showMeasure by rememberSaveable { mutableStateOf(false) }
@@ -112,10 +112,11 @@ fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (
                             }
                         }
                         Box(Modifier.weight(1f)) {
+                            map(Modifier.fillMaxSize(), destination == Destination.MAP)
                             navigationState.SaveableStateProvider(destination.name) {
                                 when (destination) {
                                     Destination.MAP -> MapHome(
-                                        state = state, actions = actions, map = map,
+                                        state = state, actions = actions,
                                         onSearch = { destination = Destination.SEARCH },
                                         onOffline = { destination = Destination.OFFLINE },
                                         onLayers = { showLayers = true },
@@ -324,7 +325,6 @@ fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (
 private fun MapHome(
     state: ScreenState,
     actions: ScreenActions,
-    map: @Composable (Modifier) -> Unit,
     onSearch: () -> Unit,
     onOffline: () -> Unit,
     onLayers: () -> Unit,
@@ -340,7 +340,6 @@ private fun MapHome(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compactHeight = maxHeight < 450.dp
         val showLocation = state.location.active || state.location.message != null
-        map(Modifier.fillMaxSize())
 
         Column(
             modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(14.dp),
@@ -467,16 +466,11 @@ private fun MapHome(
 
 @Composable
 internal fun BrandMark(modifier: Modifier = Modifier) {
-    Surface(modifier = modifier.size(42.dp), shape = RoundedCornerShape(12.dp), color = Color(0xFF245C49)) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                painter = painterResource(R.drawable.ic_launcher_fg_inline),
-                contentDescription = null,
-                tint = Color.Unspecified,
-                modifier = Modifier.size(32.dp),
-            )
-        }
-    }
+    Image(
+        painter = painterResource(R.drawable.ic_launcher_foreground),
+        contentDescription = null,
+        modifier = modifier.size(42.dp),
+    )
 }
 
 @Composable
@@ -511,7 +505,7 @@ private fun mapCredits(state: ScreenState): String = buildList {
             add("OpenFreeMap · © OpenMapTiles · © collaboratori OpenStreetMap")
         }
         BaseMap.SATELLITE -> if (preferences.onlineBasemaps) {
-            add("EOxCloudless · EOX IT Services GmbH (dati Copernicus Sentinel 2016 modificati)")
+            add("Ortofoto 2024 · MASAF / AGEA · CC BY 4.0")
         }
         BaseMap.CADASTRE -> Unit
     }

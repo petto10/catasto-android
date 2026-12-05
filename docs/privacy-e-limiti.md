@@ -8,6 +8,9 @@ Titoli, note, coordinate, precisione, versione cartografica, logo e fotografie r
 
 La fotocamera scelta dal sistema riceve un permesso temporaneo di scrittura sul solo file dello scatto. Il file originale rimane intatto, compresi eventuali metadati. La condivisione di una foto o di un PDF consegna i dati inclusi all’app scelta dall’utente. Quando le coordinate o il GPS sono esclusi dal PDF, le immagini vengono inserite senza la didascalia sovraimpressa. I QR dei report vengono generati localmente.
 
+## Diagnostica
+
+Il registro privato occupa fino a 32 KiB. Conserva orario, tipo di errore e riferimenti al codice dei componenti riconosciuti. Da Android 11 può includere l’esito di terminazione fornito dal sistema. Il registro esclude messaggi delle eccezioni, fotografie, coordinate precise e tracce di sistema integrali. L’esportazione manuale aggiunge versione dell’app, versione Android, modello del dispositivo e informazioni su memoria e motore cartografico. Le impostazioni consentono di cancellare gli eventi dal dispositivo.
 
 ## Connessioni
 
@@ -15,7 +18,7 @@ La fotocamera scelta dal sistema riceve un permesso temporaneo di scrittura sul 
 | --- | --- |
 | GitHub Releases e CDN di GitHub | Indirizzo IP, intestazioni HTTP, eventuale intervallo di byte e nome dell’asset richiesto. Il nome identifica il pacchetto scelto. |
 | OpenFreeMap | Indirizzo IP, intestazioni HTTP e coordinate di tassello `z/x/y` della vista o dell’area selezionata per il salvataggio. |
-| EOX | Indirizzo IP, intestazioni HTTP e coordinate di tassello della vista satellitare. |
+| Geoportale AGEA | Indirizzo IP, intestazioni HTTP e coordinate di tassello `z/y/x` delle ortofoto visibili. |
 
 La posizione GPS esatta viene usata localmente per disegnare la posizione e per le query catastali. Se segui il GPS con una base online, la richiesta dei tasselli può rivelare approssimativamente l’area visualizzata al fornitore. Disabilita le basi online nel selettore oppure scegli **Solo catasto** per la consultazione senza tali richieste. Le richieste ai servizi di mappa passano per HTTPS. Le applicazioni a cui condividi file o coordinate applicano le loro condizioni.
 
@@ -32,6 +35,6 @@ La posizione GPS esatta viene usata localmente per disegnare la posizione e per 
 ## Basi e strumenti
 
 - La base stradale scaricabile copre circa 10 × 10 km intorno al centro della mappa e arriva allo zoom 14. Scaricare un’altra area sostituisce la copia offline precedente, dopo che il nuovo archivio è stato scritto. I limiti del servizio sono 3.000 tasselli e 50 MB. Le parcelle continuano a essere consultabili anche oltre il riquadro stradale scaricato, se è installato il comune corrispondente.
-- La base satellitare EOX è online, indicativa, priva di SLA e basata sul mosaico 2016. Non fornisce immagini attuali o di dettaglio catastale.
+- La base **Ortofoto AGEA** usa il volo 2024 online. Comprende la Lombardia e altre aree del volo. Le immagini arrivano allo zoom nativo 18 e raffigurano il territorio all’epoca della ripresa. [Copertura, licenza e servizio](base-satellitare.md)
 - La navigazione apre la destinazione in un’app compatibile sul dispositivo. Disponibilità di itinerari, instradamento e connettività dipendono da quell’app. GPX esporta il punto della particella e i contorni come tracce separate. KML e GeoJSON esportano la struttura dei poligoni inclusi i fori.
 - La pubblicazione su Google Play, la calibrazione su dispositivi fisici e il collaudo con GNSS reale restano attività di verifica successive.

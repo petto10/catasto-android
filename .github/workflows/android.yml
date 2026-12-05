@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      verify_agea:
+        description: Verifica le ortofoto AGEA online
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -27,11 +32,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@4c125117fe7c5aed11272ec4213f602f012f89f2 # v5
       - name: Compila e verifica
         run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
+      - name: Calcola il checksum dell’APK di prova
+        working-directory: app/build/outputs/apk/debug
+        run: sha256sum app-debug.apk > SHA256SUMS.txt
       - name: Pubblica APK di debug
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Catasto-Italia-Alpha-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/SHA256SUMS.txt
           if-no-files-found: error
       - name: Report di build e test
         if: always()
@@ -71,6 +81,8 @@ jobs:
           :survey:assembleDebugAndroidTest :photo:assembleDebugAndroidTest :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Esegui i test Android
         uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
+        env:
+          CATASTO_TEST_AGEA: ${{ github.event_name != 'workflow_dispatch' || inputs.verify_agea }}
         with:
           api-level: 35
           target: default
