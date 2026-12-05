@@ -13,6 +13,15 @@ data class RecordedFix(
     val boundaryDistanceMetres: Double? = null,
 )
 
+data class SurveyGpsObservation(
+    val reading: RecordedFix,
+    val elapsedMillis: Long,
+    val quality: GpsSignal,
+    val parcelMatches: Map<String, SurveyGpsMatch>? = null,
+)
+
+data class SurveyGpsMatch(val certainty: PositionCertainty, val boundaryDistanceMetres: Double)
+
 data class RecordedParcel(
     val parcel: ParcelInfo,
     val origin: ParcelOrigin,
@@ -66,7 +75,10 @@ data class CaptureReferenceOption(
     val id: String,
     val reference: RecordedParcel,
     val requiresManualConfirmation: Boolean = false,
+    val usesLiveGps: Boolean = false,
 )
+
+enum class SurveySavePurpose { ARCHIVE, INSPECTION, PHOTO }
 
 data class CapturePrompt(
     val token: String,
@@ -74,6 +86,7 @@ data class CapturePrompt(
     val suggestedReferenceId: String? = null,
     val inspectionId: String? = null,
     val savedParcelId: String? = null,
+    val purpose: SurveySavePurpose = SurveySavePurpose.PHOTO,
 )
 
 data class CaptureConfirmation(
@@ -83,6 +96,8 @@ data class CaptureConfirmation(
     val newInspectionTitle: String? = null,
     val acknowledgeUncertainty: Boolean = false,
     val savedParcelId: String? = null,
+    val observation: SurveyGpsObservation? = null,
+    val withoutGps: Boolean = false,
 )
 
 sealed interface ReportTarget {
@@ -94,6 +109,34 @@ sealed interface ReportTarget {
 
 enum class ReportSection { CARTOGRAPHY, COORDINATES, GPS, MEASUREMENTS, NOTES, PHOTOS, QR, SIGNATURE }
 
+data class ReportDefaults(
+    val title: String = "Relazione catastale",
+    val header: String = "",
+    val studio: String = "",
+    val office: String = "",
+    val surveyor: String = "",
+    val sections: Set<ReportSection> = ReportSection.entries.toSet(),
+) {
+    fun options(
+        date: LocalDate = LocalDate.now(),
+        identifier: String = "",
+        share: Boolean = true,
+        logo: ReportLogo = ReportLogo.Default,
+    ) = ReportOptions(
+        title = title.trim(), header = header.trim(), studio = studio.trim(), office = office.trim(),
+        surveyor = surveyor.trim(), sections = sections, date = date, identifier = identifier.trim(), share = share,
+        logo = logo,
+    )
+}
+
+sealed interface ReportLogo {
+    data object Default : ReportLogo
+    data object Omit : ReportLogo
+    data class Custom(val uri: String) : ReportLogo
+}
+
+data class ReportLogoInfo(val uri: String, val revision: Long = 0L)
+
 data class ReportOptions(
     val title: String = "Relazione catastale",
     val header: String = "",
@@ -103,6 +146,14 @@ data class ReportOptions(
     val date: LocalDate = LocalDate.now(),
     val sections: Set<ReportSection> = ReportSection.entries.toSet(),
     val share: Boolean = true,
+    val office: String = "",
+    val logo: ReportLogo = ReportLogo.Default,
+)
+
+data class ReportConsentPrompt(
+    val token: String,
+    val requiresRights: Boolean,
+    val generatesPdf: Boolean,
 )
 
 data class SurveyState(
@@ -112,7 +163,10 @@ data class SurveyState(
     val captureInProgress: Boolean = false,
     val lockedReference: RecordedParcel? = null,
     val canFinalizeInterruptedCapture: Boolean = false,
-    val reportLogoName: String? = null,
+    val reportDefaults: ReportDefaults = ReportDefaults(),
+    val reportLogo: ReportLogoInfo? = null,
+    val reportDefaultRightsRequired: Boolean = false,
+    val reportConsent: ReportConsentPrompt? = null,
     val reportInProgress: Boolean = false,
 )
 
@@ -137,5 +191,9 @@ data class SurveyActions(
     val onShareOriginalPhoto: (String) -> Unit = {},
     val onPickReportLogo: () -> Unit = {},
     val onClearReportLogo: () -> Unit = {},
+    val onSaveReportDefaults: (ReportDefaults) -> Unit = {},
+    val onAuthorizeReportDefaults: () -> Unit = {},
     val onCreateReport: (ReportTarget, ReportOptions) -> Unit = { _, _ -> },
+    val onConfirmReportConsent: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    val onDismissReportConsent: (String) -> Unit = {},
 )

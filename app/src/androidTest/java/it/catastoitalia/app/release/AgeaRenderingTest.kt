@@ -14,6 +14,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import it.catastoitalia.app.MainActivity
+import it.catastoitalia.app.acceptTermsForTest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -40,6 +41,7 @@ class AgeaRenderingTest {
     fun rendersLiveAgeaImageryAtBizzarone() = runBlocking(Dispatchers.IO) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("testAgea") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        acceptTermsForTest()
         val preferences = context.getSharedPreferences("catasto", Context.MODE_PRIVATE)
         val before = preferences.all
         val parcelLayers = listOf("particelle", "fogli", "etichette")

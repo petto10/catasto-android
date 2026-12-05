@@ -161,19 +161,22 @@ private fun ReportPages.coordinateReference(item: ReportParcel, sections: Report
 }
 
 private fun ReportPages.position(item: ReportParcel) {
-    heading("Rilevamento GPS")
+    heading("Posizione GPS e precisione")
     val gps = item.gps
     if (gps == null) {
         text("La selezione salvata non ha un rilevamento GPS associato.", color = Ink.muted)
         return
     }
-    text("${pointText(gps.fix.coordinate)}   ·   Precisione stimata ± ${reportNumber(gps.fix.accuracyMeters, 1)} m")
+    text("Posizione dell’operatore · ${pointText(gps.coordinate)}")
+    val precision = gps.accuracyMeters?.let { "Precisione stimata ± ${reportNumber(it, 1)} m" }
+        ?: "Precisione stimata non disponibile"
     val context = listOfNotNull(
-        gps.assessment?.takeIf(String::isNotBlank),
+        precision,
+        gps.capturedAt?.let { "Rilevata il ${timestampFormat.format(it)}" },
         gps.boundaryDistanceMeters?.let { "Distanza stimata dal confine ${reportNumber(it, 1)} m" },
-        gps.capturedAt?.let { timestampFormat.format(it) },
+        gps.assessment?.takeIf(String::isNotBlank)?.let { "Affidabilità GPS · $it" },
     )
-    if (context.isNotEmpty()) text(context.joinToString("   ·   "), size = 9.4f, color = Ink.muted)
+    text(context.joinToString("   ·   "), size = 9.4f, color = Ink.muted)
 }
 
 private fun ReportPages.notes(title: String, notes: String?) {
@@ -219,8 +222,15 @@ private fun Canvas.drawHeader(config: ReportConfig, payload: ReportPayload, logo
         val rect = RectF(MARGIN, 22f, MARGIN + 55, 74f)
         drawFitted(logo, rect)
     }
-    val first = listOf(config.studio, config.professional, config.header).filter(String::isNotBlank).joinToString(" · ")
-    putText(first.ifBlank { "CATASTO ITALIA" }, left, 24f, width, 9f, Ink.green, bold = true)
+    val organization = listOf(config.studio, config.office).filter(String::isNotBlank).joinToString(" · ")
+    val heading = listOf(config.header, config.professional).filter(String::isNotBlank).joinToString(" · ")
+    if (organization.isNotBlank() && heading.isNotBlank()) {
+        putText(organization, left, 16f, width, 9f, Ink.green, bold = true)
+        putText(heading, left, 29f, width, 9f, Ink.muted)
+    } else {
+        val first = organization.ifBlank { heading.ifBlank { "CATASTO ITALIA" } }
+        putText(first, left, 24f, width, 9f, Ink.green, bold = true)
+    }
     putText(config.title.trim().ifBlank { "Relazione catastale" }, left, 39f, width, 23f, Ink.deep, bold = true)
     val identity = listOfNotNull(
         payload.projectName?.takeIf(String::isNotBlank),
@@ -240,8 +250,6 @@ private fun Canvas.drawFooter(page: Int, total: Int) {
     putText("Pagina $page di $total", PAGE_WIDTH - MARGIN - 70, 789f, 70f, 8f, Ink.deep, bold = true, right = true)
     putText("creativecommons.org/licenses/by/4.0/  ·  github.com/petto10/catasto-data",
         MARGIN, 801f, CONTENT_WIDTH, 8f, Ink.muted)
-    putText("Catasto Italia è un’applicazione indipendente. Misure geometriche e GPS non sostituiscono un rilievo professionale.",
-        MARGIN, 813f, CONTENT_WIDTH, 8f, Ink.muted)
 }
 
 internal fun reportNumber(value: Double, decimals: Int): String =

@@ -25,6 +25,9 @@ import it.catastoitalia.app.ui.MeasurementReading
 import it.catastoitalia.app.ui.ParcelInfo
 import it.catastoitalia.app.ui.ParcelOrigin
 import it.catastoitalia.app.ui.PositionCertainty
+import it.catastoitalia.app.ui.RecordedFix
+import it.catastoitalia.app.ui.SurveyGpsMatch
+import it.catastoitalia.app.ui.SurveyGpsObservation
 import it.catastoitalia.app.ui.ScreenState
 import it.catastoitalia.app.ui.SearchQuery
 import it.catastoitalia.app.ui.ThemeMode
@@ -61,7 +64,6 @@ import it.catastoitalia.packages.DownloadTarget as OfflineTarget
 import it.catastoitalia.packages.InstalledGpsCatalog
 import it.catastoitalia.packages.InstalledMunicipality
 import it.catastoitalia.packages.OfflinePackages
-import it.catastoitalia.survey.SurveyFix
 import it.catastoitalia.survey.SurveyParcel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -100,6 +102,9 @@ private val ITALY_CAMERA = MapCamera(MapPoint(9.19, 45.46), 7.4)
 
 internal class CatastoViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences = application.getSharedPreferences("catasto", Context.MODE_PRIVATE)
+    private val termsStore = TermsAcceptanceStore(application)
+    private val _termsAcceptance = MutableStateFlow(termsStore.readCurrent())
+    val termsAcceptance = _termsAcceptance.asStateFlow()
     private val packages = OfflinePackages(application)
     private val road = File(application.filesDir, "strade.pmtiles")
     private val _screen = MutableStateFlow(
@@ -129,6 +134,9 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
     private val gpsFixFilter = GpsFixFilter()
     private val gpsQueryMutex = Mutex()
     private var lastGps: GpsFix? = null
+    private var refinedSurveyFix: GpsFix? = null
+    private var pendingSurveyAcquisition = false
+    private var providerReady = false
     private var pendingGpsJump = false
     private var lastReliable: ReliableMatch? = null
     private var pendingReliable: ReliableMatch? = null
@@ -182,6 +190,20 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         refreshCatalog()
     }
 
+    fun acceptTerms() {
+        if (_termsAcceptance.value != null) return
+        viewModelScope.launch {
+            try {
+                _termsAcceptance.value = withContext(Dispatchers.IO) { termsStore.accept() }
+                refreshCatalog()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                message("Accettazione delle condizioni non salvata. Riprova.")
+            }
+        }
+    }
+
     fun finishWelcome() {
         preferences.edit().putBoolean("benvenuto", true).apply()
         _screen.update { it.copy(showWelcome = false) }
@@ -219,7 +241,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun refreshCatalog() {
-        if (manifestJob?.isActive == true) return
+        if (_termsAcceptance.value == null || manifestJob?.isActive == true) return
         manifestJob = viewModelScope.launch {
             _screen.update { it.copy(catalogLoading = true, catalogError = null) }
             try {
@@ -413,9 +435,28 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         } else {
             followLocation = false
             lastReliable = null
+            pendingSurveyAcquisition = false
             resetLocation()
             _screen.update { it.copy(location = LocationStatus()) }
         }
+    }
+
+    fun startSurveyAcquisition() {
+        if (providerReady) {
+            resample()
+        } else {
+            pendingSurveyAcquisition = true
+            if (!_screen.value.location.active) {
+                _screen.update { it.copy(location = LocationStatus(active = true, signal = GpsSignal.SEARCHING)) }
+            }
+        }
+    }
+
+    fun surveyLocationPermissionDenied() {
+        _screen.update { it.copy(location = it.location.copy(
+            signal = GpsSignal.PRECISE_PERMISSION_REQUIRED,
+            message = "Posizione precisa non autorizzata. Puoi confermare il salvataggio senza GPS.",
+        )) }
     }
 
     fun pauseLocation() {
@@ -429,14 +470,21 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         when (status) {
             DeviceGpsStatus.SEARCHING -> {
                 resetLocation()
+                providerReady = true
                 _screen.update { it.copy(location = LocationStatus(active = true, signal = GpsSignal.SEARCHING)) }
                 expireLocationAfter(MAX_FIX_AGE_MILLIS)
+                if (pendingSurveyAcquisition) {
+                    pendingSurveyAcquisition = false
+                    resample()
+                }
             }
             DeviceGpsStatus.PRECISE_PERMISSION_REQUIRED -> {
+                pendingSurveyAcquisition = false
                 resetLocation()
                 _screen.update { it.copy(location = LocationStatus(active = true, signal = GpsSignal.PRECISE_PERMISSION_REQUIRED)) }
             }
             DeviceGpsStatus.DISABLED, DeviceGpsStatus.UNAVAILABLE -> {
+                pendingSurveyAcquisition = false
                 resetLocation()
                 val message = if (status == DeviceGpsStatus.DISABLED) "Attiva la posizione GPS nelle impostazioni del dispositivo."
                     else "Ricevitore GPS non disponibile."
@@ -453,6 +501,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             GpsFixFilter.Decision.UNCONFIRMED_JUMP -> {
                 pendingGpsJump = true
                 pendingReliable = null
+                refinedSurveyFix = null
                 clearPositionAssessment(signal = GpsSignal.UNSTABLE)
                 _map.update { it.copy(gps = null) }
                 return
@@ -461,12 +510,14 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         }
         val previous = lastGps
         lastGps = fix
+        if (refinedSurveyFix?.covers(fix) == false) refinedSurveyFix = null
         refinementWindow?.let { window ->
             if (fix.elapsedMillis in window.startedAt..window.endedAt) window.samples.add(fix)
         }
         if (lastAssessment?.fix?.covers(fix) != true) clearPositionAssessment(fix)
         else _screen.update { state ->
-            state.copy(location = state.location.copy(precisionMetres = fix.accuracyMeters, signal = fix.signal()))
+            state.copy(location = state.location.copy(precisionMetres = fix.accuracyMeters, signal = fix.signal(),
+                surveyObservation = surveyObservation()))
         }
         _map.update { it.copy(gps = MapGps(fix.coordinate.point(), fix.accuracyMeters)) }
         if (followLocation) {
@@ -492,6 +543,8 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         gpsFixFilter.reset()
         pendingGpsJump = false
         lastGps = null
+        refinedSurveyFix = null
+        providerReady = false
         lastAssessment = null
         pendingReliable = null
         lastPositionQuery = -FIX_QUERY_INTERVAL_MILLIS
@@ -503,6 +556,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         gpsTimeout = viewModelScope.launch {
             delay(delayMillis)
             lastGps = null
+            refinedSurveyFix = null
             pendingGpsJump = false
             pendingReliable = null
             clearPositionAssessment()
@@ -524,6 +578,8 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 message = message,
                 resampleProgress = state.location.resampleProgress,
                 resampleResult = state.location.resampleResult,
+                resampleAccuracyMetres = state.location.resampleAccuracyMetres,
+                surveyObservation = surveyObservation(),
             ))
         }
     }
@@ -585,6 +641,9 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             lastResample = SystemClock.elapsedRealtime()
             val window = RefinementWindow(lastResample)
             refinementWindow = window
+            _screen.update { it.copy(location = it.location.copy(
+                resampleProgress = 0f, resampleResult = null, resampleAccuracyMetres = null,
+            )) }
             try {
                 while (true) {
                     val elapsed = SystemClock.elapsedRealtime() - window.startedAt
@@ -594,20 +653,29 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 }
                 val observations = window.samples.toList()
                 val refinement = withContext(Dispatchers.Default) { refineFix(observations, window.endedAt) }
-                val usable = (refinement as? FixRefinement.Success)?.fix?.takeIf(::isFresh)
+                val usable = (refinement as? FixRefinement.Success)?.fix?.takeIf { estimated ->
+                    !pendingGpsJump && isFresh(estimated) && lastGps?.let { isFresh(it) && estimated.covers(it) } == true
+                }
                 val assessment = usable?.let { position(it) }?.takeIf(::assessmentIsCurrent)
+                refinedSurveyFix = usable?.takeIf { estimated ->
+                    !pendingGpsJump && isFresh(estimated) && lastGps?.let { isFresh(it) && estimated.covers(it) } == true
+                }
                 if (assessment != null) showAssessment(assessment)
                 val result = when (assessment?.status) {
                     Reliability.RELIABLE -> "Rilevazione migliorata. Una sola particella compatibile."
                     Reliability.CAUTION, Reliability.AMBIGUOUS ->
                         "L’incertezza persiste. Se possibile e in sicurezza, spostati verso l’interno della particella."
-                    null -> when ((refinement as? FixRefinement.Rejected)?.reason) {
+                    null -> if (refinedSurveyFix != null) "Rilevazione GPS disponibile. Affidabilità catastale non valutata."
+                    else when ((refinement as? FixRefinement.Rejected)?.reason) {
                         FixRefinementFailure.MOVEMENT -> "La posizione è cambiata durante la rilevazione. Fermati in un punto sicuro e riprova."
                         null -> "La rilevazione GPS va ripetuta per confermare la posizione corrente."
                         else -> "Campioni GPS insufficienti o non recenti. L’incertezza della posizione resta invariata."
                     }
                 }
-                _screen.update { it.copy(location = it.location.copy(resampleProgress = null, resampleResult = result)) }
+                _screen.update { it.copy(location = it.location.copy(
+                    resampleProgress = null, resampleResult = result, resampleAccuracyMetres = refinedSurveyFix?.accuracyMeters,
+                    surveyObservation = surveyObservation(),
+                )) }
             } finally {
                 if (refinementWindow === window) {
                     refinementWindow = null
@@ -734,11 +802,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         val fix = assessment.fix
         val candidates = assessment.candidates.map { it.parcel.info(name(it.parcel.key.municipalityCode)) }
         val suggestion = findSuggestion(assessment)
-        val certainty = when (assessment.status) {
-            Reliability.RELIABLE -> PositionCertainty.RELIABLE
-            Reliability.CAUTION -> if (assessment.nearBoundary) PositionCertainty.BORDER else PositionCertainty.CAUTION_GENERIC
-            Reliability.AMBIGUOUS -> PositionCertainty.AMBIGUOUS
-        }
+        val certainty = assessment.certainty()
         val localAdmin = assessment.missingMunicipalities.firstOrNull { it.contains }
         val hasCoverage = packages.gpsCatalogs.value.any { it.bounds.near(fix.coordinate, 0.0) }
         val description = when {
@@ -768,6 +832,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 certainty = certainty,
                 candidates = candidates,
                 suggestion = suggestion,
+                surveyObservation = surveyObservation(),
             ))
         }
         updateReliableTransition(assessment)
@@ -809,6 +874,26 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
     private fun isFresh(fix: GpsFix): Boolean =
         fix.isFreshAt(SystemClock.elapsedRealtime())
 
+    private fun surveyObservation(): SurveyGpsObservation? {
+        val now = SystemClock.elapsedRealtime()
+        val latest = lastGps?.takeIf { _screen.value.location.active && !pendingGpsJump && it.isFreshAt(now) } ?: return null
+        val assessment = lastAssessment?.takeIf(::assessmentIsCurrent)
+        val refined = refinedSurveyFix?.takeIf { it.isFreshAt(now) && it.covers(latest) }
+        val observed = refined ?: assessment?.fix ?: latest
+        val matches = assessment?.takeIf { it.fix == observed }?.let { result ->
+            result.candidates.associate { candidate ->
+                candidate.parcel.key.identifier() to SurveyGpsMatch(result.certainty(), candidate.distanceToBoundaryMeters)
+            }
+        }
+        return SurveyGpsObservation(
+            RecordedFix(observed.coordinate.latitude, observed.coordinate.longitude, observed.accuracyMeters,
+                System.currentTimeMillis() - (now - observed.elapsedMillis)),
+            observed.elapsedMillis,
+            observed.signal(),
+            matches,
+        )
+    }
+
     private fun surveyMapContext(saved: SurveyParcel): List<Polygon> {
         val longitude = saved.longitude ?: return emptyList()
         val latitude = saved.latitude ?: return emptyList()
@@ -833,20 +918,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
 
     private suspend fun surveySnapshot(info: ParcelInfo, requestedOrigin: ParcelOrigin): SurveyReference? {
         val timestamp = System.currentTimeMillis()
-        val assessment = lastAssessment?.takeIf(::assessmentIsCurrent)
-        val observed = assessment?.fix ?: lastGps?.takeIf { !pendingGpsJump && isFresh(it) }
-        val trustworthy = reliableSelection(info.id)
-        val origin = if (requestedOrigin == ParcelOrigin.GPS && trustworthy) ParcelOrigin.GPS else ParcelOrigin.MANUAL
-        val fix = observed?.let {
-            val certainty = when (assessment?.status) {
-                Reliability.RELIABLE -> if (trustworthy) PositionCertainty.RELIABLE else PositionCertainty.AMBIGUOUS
-                Reliability.CAUTION -> if (assessment.nearBoundary) PositionCertainty.BORDER else PositionCertainty.CAUTION_GENERIC
-                Reliability.AMBIGUOUS -> PositionCertainty.AMBIGUOUS
-                null -> null
-            }
-            SurveyFix(it.coordinate.latitude, it.coordinate.longitude, it.accuracyMeters,
-                timestamp - (SystemClock.elapsedRealtime() - it.elapsedMillis), certainty?.name, assessment?.boundaryDistanceMeters)
-        }
+        val fix = surveyObservation()?.freezeFor(info.id, SystemClock.elapsedRealtime())
         val parcel = loadParcel(info)?.takeIf { it.key.identifier() == info.id } ?: return null
         val installed = packages.installed.value.firstOrNull { it.id.code == parcel.key.municipalityCode && it.version == parcel.key.version }
         val province = installed?.provinceCode ?: packages.catalog.value?.regions.orEmpty().asSequence()
@@ -874,7 +946,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 sourceBuiltAt = installed?.builtAt,
             )
         }
-        return SurveyReference(snapshot, origin.storage(), fix, timestamp)
+        return SurveyReference(snapshot, requestedOrigin.storage(), null, timestamp).withLiveFix(fix, timestamp)
     }
 
     @Suppress("DEPRECATION")
@@ -1068,6 +1140,12 @@ private fun GpsFix.signal(): GpsSignal = when {
     accuracyMeters <= 35.0 -> GpsSignal.LIMITED
     accuracyMeters <= MAX_PARCEL_GPS_ACCURACY_METERS -> GpsSignal.WEAK
     else -> GpsSignal.INSUFFICIENT
+}
+
+private fun PositionAssessment.certainty(): PositionCertainty = when (status) {
+    Reliability.RELIABLE -> PositionCertainty.RELIABLE
+    Reliability.CAUTION -> if (nearBoundary) PositionCertainty.BORDER else PositionCertainty.CAUTION_GENERIC
+    Reliability.AMBIGUOUS -> PositionCertainty.AMBIGUOUS
 }
 
 private fun DownloadTarget.offline() = OfflineTarget(region, area, municipality, catalog)

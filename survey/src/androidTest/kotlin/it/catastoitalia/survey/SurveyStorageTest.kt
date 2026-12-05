@@ -101,6 +101,31 @@ class SurveyStorageTest {
         assertFalse(original.exists())
     }
 
+    @Test
+    fun newPhotographicSurveyKeepsHistoricalEntryAndSeparatesBothReadings() = withArchive { store, reopen ->
+        val parcel = sampleParcel()
+        val historical = store.saveEntry(parcel, SurveyOrigin.MANUAL, title = "Scheda storica")
+        val locked = SurveyFix(45.81, 8.91, 6.0, 500, "BORDER", 2.0)
+        val photoPosition = SurveyFix(45.82, 8.92, null, 800)
+        val pending = store.prepareNewCapture(parcel, SurveyOrigin.MANUAL, locked, inspectionId = null)
+        val current = reopen()
+        val restored = requireNotNull(current.pendingCapture())
+        assertEquals(locked, restored.selectionFix)
+        val original = current.fileForOriginal(restored)
+        val stamped = current.fileForStamped(restored)
+        writeImage(original, Color.BLUE)
+        writeImage(stamped, Color.YELLOW)
+        val photo = current.commitCapture(pending.id, original, stamped, photoPosition, 800)
+
+        assertNotEquals(historical.id, photo.entryId)
+        assertEquals(parcel, photo.parcel)
+        assertEquals(locked, photo.selectionFix)
+        assertEquals(photoPosition, photo.shotFix)
+        val entries = current.entries.value
+        assertEquals(historical, entries.single { it.id == historical.id })
+        assertEquals(locked, entries.single { it.id == photo.entryId }.fix)
+    }
+
     private fun withArchive(test: suspend (SurveyStore, suspend () -> SurveyStore) -> Unit) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = context.filesDir.resolve("survey-test-${UUID.randomUUID()}")

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 artifacts="${1:?Indicare la directory degli APK di prova}"
-baseline_commit=6756c410c8212f5407a230a233f3ab9070292793
+baseline_commit=36cadef8aa1405a00637da9037ea8f60a4eb8ca4
 umask 077
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/catasto-upgrade.XXXXXX")
 baseline="$work/baseline"
@@ -16,7 +16,10 @@ if ! git cat-file -e "$baseline_commit^{commit}" 2>/dev/null; then
     git fetch --no-tags --depth=1 origin "$baseline_commit"
 fi
 git worktree add --quiet --detach "$baseline" "$baseline_commit"
-./gradlew --no-daemon -p "$baseline" :app:assembleRelease
+# Compile instrumentation against the same app version it runs against.
+# This fixture changes only the test source in the published baseline worktree.
+git -C "$baseline" apply --unidiff-zero "$PWD/.github/scripts/fixtures/v021-upgrade-prepare.patch"
+./gradlew --no-daemon -p "$baseline" :app:assembleRelease :app:assembleDebugAndroidTest
 ./gradlew --no-daemon :app:assembleRelease :app:assembleDebugAndroidTest
 
 export CATASTO_RELEASE_KEYSTORE="$work/upgrade.jks"
@@ -32,5 +35,6 @@ CATASTO_RELEASE_CERT_SHA256=$(keytool -exportcert -keystore "$CATASTO_RELEASE_KE
 export CATASTO_RELEASE_CERT_SHA256
 
 bash .github/scripts/sign-apk.sh "$baseline/app/build/outputs/apk/release/app-release-unsigned.apk" "$artifacts/baseline.apk"
+bash .github/scripts/sign-apk.sh "$baseline/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk" "$artifacts/baseline-instrumentation.apk"
 bash .github/scripts/sign-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk "$artifacts/candidate.apk"
-bash .github/scripts/sign-apk.sh app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$artifacts/instrumentation.apk"
+bash .github/scripts/sign-apk.sh app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$artifacts/candidate-instrumentation.apk"
