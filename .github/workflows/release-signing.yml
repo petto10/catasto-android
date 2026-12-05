@@ -1,0 +1,104 @@
+name: Firma APK Android
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Versione da preparare, incluso il prefisso v
+        required: true
+        default: v0.2.0-alpha01
+        type: string
+      verification_run:
+        description: ID della verifica automatica riuscita su main per lo stesso commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: android-release-signing
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verifica le condizioni di firma
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Controlla commit, versione e verifica automatica
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_RUN_ID: ${{ inputs.verification_run }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha[0-9]+$ ]]
+          [[ "$VERIFY_RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFY_RUN_ID" | jq -e \
+            --arg sha "$GITHUB_SHA" \
+            '.path == ".github/workflows/android.yml" and .event == "push" and .head_branch == "main"
+             and .head_sha == $sha and .conclusion == "success"'
+
+  sign:
+    name: Firma e verifica l’APK installabile
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: android-release
+    steps:
+      - name: Controlla che l’ambiente disponga dei dati di firma
+        env:
+          SIGNING_CONFIGURED: >-
+            ${{ secrets.CATASTO_RELEASE_KEYSTORE_B64 != '' && secrets.CATASTO_RELEASE_KEY_ALIAS != '' &&
+                secrets.CATASTO_RELEASE_STORE_PASSWORD != '' && secrets.CATASTO_RELEASE_KEY_PASSWORD != '' &&
+                secrets.CATASTO_RELEASE_CERT_SHA256 != '' }}
+        run: |
+          if [[ "$SIGNING_CONFIGURED" != true ]]; then
+            echo 'Configurare tutti i segreti di firma nell’ambiente android-release. Consultare docs/firma-release.md.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@4c125117fe7c5aed11272ec4213f602f012f89f2 # v5
+      - name: Compila il candidato release
+        run: ./gradlew --no-daemon :app:assembleRelease
+      - name: Firma con il certificato persistente configurato
+        env:
+          VERSION: ${{ inputs.version }}
+          CATASTO_RELEASE_KEYSTORE_B64: ${{ secrets.CATASTO_RELEASE_KEYSTORE_B64 }}
+          CATASTO_RELEASE_KEY_ALIAS: ${{ secrets.CATASTO_RELEASE_KEY_ALIAS }}
+          CATASTO_RELEASE_STORE_PASSWORD: ${{ secrets.CATASTO_RELEASE_STORE_PASSWORD }}
+          CATASTO_RELEASE_KEY_PASSWORD: ${{ secrets.CATASTO_RELEASE_KEY_PASSWORD }}
+          CATASTO_RELEASE_CERT_SHA256: ${{ secrets.CATASTO_RELEASE_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${CATASTO_RELEASE_KEYSTORE_B64:?Configurare CATASTO_RELEASE_KEYSTORE_B64 in android-release}"
+          umask 077
+          signing_dir=$(mktemp -d "$RUNNER_TEMP/catasto-keystore.XXXXXX")
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          export CATASTO_RELEASE_KEYSTORE="$signing_dir/release.jks"
+          printf '%s' "$CATASTO_RELEASE_KEYSTORE_B64" | base64 --decode > "$CATASTO_RELEASE_KEYSTORE"
+          unset CATASTO_RELEASE_KEYSTORE_B64
+
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          input=app/build/outputs/apk/release/app-release-unsigned.apk
+          package=$("$aapt" dump badging "$input" | awk '/^package: /')
+          grep -Fq "name='it.catastoitalia.app'" <<< "$package"
+          grep -Fq "versionName='${VERSION#v}'" <<< "$package"
+          destination="build/signed/Catasto-Italia-$VERSION.apk"
+          bash .github/scripts/sign-apk.sh "$input" "$destination"
+          (cd build/signed && sha256sum "Catasto-Italia-$VERSION.apk" > SHA256SUMS.txt)
+      - name: Carica l’APK firmato e il checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Catasto-Italia-${{ inputs.version }}-firmato
+          path: build/signed/*
+          if-no-files-found: error
