@@ -1,6 +1,6 @@
 # Firma dell’APK per il pre-release
 
-L’app distribuita direttamente da GitHub usa l’identificativo `it.catastoitalia.app`. Android conserva i dati nell’aggiornamento quando il nuovo APK ha lo stesso identificativo e un certificato compatibile. Le versioni successive incrementano `versionCode` e riusano lo stesso keystore e lo stesso alias. Le build di sviluppo 0.1 usavano un certificato debug, distinto dal certificato persistente previsto per il primo pre-release ufficiale 0.2. [Firma delle app Android](https://developer.android.com/studio/publish/app-signing)
+L’app distribuita direttamente da GitHub usa l’identificativo `it.catastoitalia.app`. Android conserva i dati nell’aggiornamento quando il nuovo APK ha lo stesso identificativo e un certificato compatibile. Le versioni successive incrementano `versionCode` e riusano lo stesso keystore e lo stesso alias. Le build di sviluppo usano un certificato debug. La distribuzione ufficiale richiede il certificato persistente. [Firma delle app Android](https://developer.android.com/studio/publish/app-signing)
 
 ## Custodia e configurazione
 
@@ -26,8 +26,8 @@ Con GitHub CLI autenticato come amministratore del repository, il file si può i
 2. Avviare il workflow **Firma APK Android** sullo stesso `main` indicando la versione e l’identificativo di quella verifica. Il workflow controlla ramo, commit ed esito prima di accedere all’ambiente di firma.
 3. Scaricare l’artefatto firmato e verificare `SHA256SUMS.txt`. Il workflow controlla allineamento, validità della firma e corrispondenza con l’impronta configurata. Il keystore temporaneo viene eliminato al termine del comando di firma. [Apksigner](https://developer.android.com/tools/apksigner)
 
-Il workflow prepara l’artefatto per la pubblicazione. La pubblicazione del pre-release su GitHub è un passaggio successivo alla verifica degli artefatti.
+Per impostazione predefinita il workflow prepara solo l’artefatto. Per pubblicarlo direttamente come pre-release su GitHub, avviare lo stesso workflow con l’opzione `publish`. Il passaggio di pubblicazione richiede la firma riuscita, ricontrolla il checksum e allega APK firmato e `SHA256SUMS.txt`. Le note provengono dalla sezione della versione nel changelog.
 
 ## Prova di aggiornamento
 
-Nella verifica automatica la baseline di sviluppo con `versionCode` 1 e il candidato sono compilati in variante release e firmati con lo stesso certificato temporaneo. Il test strumentato scarica in baseline il pacchetto pubblicato di Bizzarone e l’indice GPS della Lombardia con WorkManager. Dopo `adb install -r`, verifica senza rete la persistenza delle versioni, delle impronte dei tre file, delle preferenze, di un preferito nel formato della baseline e della ricerca di `A898_000400.1`. La chiave di prova e gli APK intermedi restano confinati al runner. L’artefatto dei test conserva i rapporti delle due fasi.
+Nella verifica della 0.2.1, la baseline 0.2.0 e il candidato sono compilati in variante release e firmati con lo stesso certificato temporaneo. Il test strumentato scarica in baseline il pacchetto pubblicato di Bizzarone e l’indice GPS della Lombardia con WorkManager. Dopo `adb install -r`, verifica senza rete la ricerca catastale, la persistenza dei tre file cartografici, delle preferenze, del preferito e del sopralluogo con annotazioni, foto e PDF. La chiave di prova e gli APK intermedi restano confinati al runner. L’artefatto dei test conserva i rapporti delle due fasi.

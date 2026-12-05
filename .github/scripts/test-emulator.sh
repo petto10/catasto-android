@@ -48,9 +48,15 @@ adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.
 adb shell am instrument -w -r \
     -e liveRelease "${CATASTO_RUN_LIVE_RELEASE:-true}" \
     -e testRoad "${CATASTO_TEST_ROAD:-false}" \
+    -e testAgea "${CATASTO_TEST_AGEA:-false}" \
     -e surveyEvidence "${CATASTO_TEST_SURVEY:-true}" \
     it.catastoitalia.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$report/app-instrumentation.txt"
 grep -Eq '^OK \([1-9][0-9]* tests?\)' "$report/app-instrumentation.txt"
+
+if [[ "${CATASTO_TEST_AGEA:-false}" == true ]]; then
+    adb exec-out run-as it.catastoitalia.app cat files/evidence/A898-ortofoto-agea.png > "$report/A898-ortofoto-agea.png"
+    test -s "$report/A898-ortofoto-agea.png"
+fi
 
 if [[ "${CATASTO_RUN_LIVE_RELEASE:-true}" == true ]]; then
     for code in A898 F205; do
@@ -65,3 +71,10 @@ if [[ "${CATASTO_TEST_SURVEY:-true}" == true ]]; then
         test -s "$report/$name.png"
     done
 fi
+
+for theme in chiaro scuro; do
+    name="diagnostica-$theme"
+    adb exec-out run-as it.catastoitalia.app cat "files/evidence/$name.png" > "$report/$name.png"
+    test -s "$report/$name.png"
+done
+bash .github/scripts/test-diagnostics-crash.sh "$report"

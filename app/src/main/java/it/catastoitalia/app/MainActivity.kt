@@ -71,8 +71,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private val requestLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (hasPreciseLocation()) {
+        if (hasPreciseLocation() || hasLocationPermission(Manifest.permission.ACCESS_COARSE_LOCATION)) {
             model.setLocationEnabled(true)
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) device.start()
         } else {
             model.setLocationEnabled(false)
             model.message("Per il riconoscimento catastale, abilita la posizione precisa per Catasto Italia.")
@@ -89,11 +90,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.Theme_CatastoItalia)
         super.onCreate(savedInstanceState)
         documentToSave = savedInstanceState?.getString(SURVEY_DOCUMENT_PATH)?.let(::File)
         enableEdgeToEdge()
         model = ViewModelProvider(this)[CatastoViewModel::class.java]
-        device = DevicePosition(this, model::onFix, model::locationMessage, model::onHeading, ::displayRotation)
+        device = DevicePosition(
+            this, model::onFix, model::onDeviceGpsStatus,
+            { model.message("Bussola non disponibile su questo dispositivo.") }, model::onHeading, ::displayRotation,
+        )
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -111,6 +116,7 @@ class MainActivity : ComponentActivity() {
                 } finally {
                     device.stop()
                     device.setCompass(false)
+                    model.pauseLocation()
                 }
             }
         }
@@ -160,7 +166,7 @@ class MainActivity : ComponentActivity() {
                 BaseMap.CADASTRE -> NativeBaseMap.CADASTRAL
             }
             CatastoTheme(state.themeMode) {
-                CatastoScreen(state, actions) { modifier ->
+                CatastoScreen(state, actions) { modifier, mapVisible ->
                     CadastreMap(
                         modifier = modifier,
                         packages = map.packages,
@@ -169,6 +175,7 @@ class MainActivity : ComponentActivity() {
                         onlineMaps = prefs.onlineBasemaps,
                         dark = dark,
                         cadastralOpacity = prefs.opacity,
+                        orthoOpacity = prefs.orthoOpacity,
                         showParcels = prefs.showParcels,
                         showSheets = prefs.showSheets,
                         showLabels = prefs.showLabels,
@@ -180,6 +187,7 @@ class MainActivity : ComponentActivity() {
                         onTap = model::onMapClick,
                         onCameraIdle = model::onCameraIdle,
                         onMapError = model::onMapError,
+                        visible = mapVisible,
                     )
                 }
             }
@@ -229,9 +237,10 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun displayRotation() = windowManager.defaultDisplay.rotation
 
-    private fun hasPreciseLocation(): Boolean = ContextCompat.checkSelfPermission(
-        this, Manifest.permission.ACCESS_FINE_LOCATION,
-    ) == PackageManager.PERMISSION_GRANTED
+    private fun hasLocationPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun hasPreciseLocation(): Boolean = hasLocationPermission(Manifest.permission.ACCESS_FINE_LOCATION)
 
     private fun locate() {
         if (hasPreciseLocation()) {

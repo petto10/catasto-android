@@ -453,7 +453,7 @@ internal fun SettingsScreen(state: ScreenState, actions: ScreenActions, onRoadDo
                     "Mappe di base online",
                     map.onlineBasemaps,
                     { actions.onMapPreferences(map.copy(onlineBasemaps = it)) },
-                    "Consenti il caricamento delle tessere stradali e satellitari visibili.",
+                    "Consenti il caricamento delle tessere stradali e delle ortofoto visibili.",
                 )
                 map.offlineRoadMapName?.let { Text("Stradale offline: $it", style = MaterialTheme.typography.bodyMedium) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -468,6 +468,7 @@ internal fun SettingsScreen(state: ScreenState, actions: ScreenActions, onRoadDo
                     LinearProgressIndicator(progress = { it.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                 }
             }
+            DiagnosticsPanel()
             Panel {
                 Text("Privacy e attribuzioni", style = MaterialTheme.typography.titleMedium)
                 Text("L’app non richiede un account ed elabora il GPS sul dispositivo.")
@@ -481,8 +482,8 @@ internal fun SettingsScreen(state: ScreenState, actions: ScreenActions, onRoadDo
                 CreditLink("Stradale · OpenFreeMap, OpenMapTiles, OpenStreetMap") {
                     uriHandler.openUri("https://openfreemap.org/tos/")
                 }
-                CreditLink("Satellite · EOX IT Services GmbH, Copernicus Sentinel") {
-                    uriHandler.openUri("https://cloudless.eox.at/")
+                CreditLink("Ortofoto 2024 · MASAF / AGEA, CC BY 4.0") {
+                    uriHandler.openUri("https://geoportale.agea.gov.it/legal-notes")
                 }
                 Text("Catasto Italia è un’app non ufficiale. $PRECISION_NOTICE", style = MaterialTheme.typography.bodySmall)
             }

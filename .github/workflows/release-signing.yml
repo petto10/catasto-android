@@ -6,12 +6,17 @@ on:
       version:
         description: Versione da preparare, incluso il prefisso v
         required: true
-        default: v0.2.0-alpha01
+        default: v0.2.1-alpha01
         type: string
       verification_run:
         description: ID della verifica automatica riuscita su main per lo stesso commit
         required: true
         type: string
+      publish:
+        description: Pubblica l’APK firmato come pre-release GitHub
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -102,3 +107,41 @@ jobs:
           name: Catasto-Italia-${{ inputs.version }}-firmato
           path: build/signed/*
           if-no-files-found: error
+
+  publish:
+    name: Pubblica la pre-release firmata
+    needs: sign
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: Catasto-Italia-${{ inputs.version }}-firmato
+          path: build/signed
+      - name: Verifica gli asset e pubblica
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          apk="Catasto-Italia-$VERSION.apk"
+          (cd build/signed && sha256sum --strict -c SHA256SUMS.txt && test -s "$apk")
+          notes="$RUNNER_TEMP/catasto-release-notes.md"
+          awk -v heading="## $VERSION" '$0 == heading { section=1; next } section && /^## / { exit } section' CHANGELOG.md > "$notes"
+          test -s "$notes"
+
+          # An existing tag must point to the checked and signed commit.
+          if git ls-remote --exit-code origin "refs/tags/$VERSION" > /dev/null; then
+            git fetch --no-tags --depth=1 origin "refs/tags/$VERSION"
+            [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" == "$GITHUB_SHA" ]]
+          else
+            [[ "$?" == 2 ]]
+          fi
+          gh release create "$VERSION" "build/signed/$apk" build/signed/SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --prerelease --title "Catasto Italia $VERSION" --notes-file "$notes"

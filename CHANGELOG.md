@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.1-alpha01
+
+Application ID `it.catastoitalia.app`, version code 3.
+
+- Stabilizzazione della mappa durante zoom, spostamenti, cambio di base e navigazione tra schede.
+- Diagnostica locale dalle impostazioni con registro limitato, riepilogo del dispositivo, esportazione manuale e cancellazione.
+- Ortofoto AGEA 2024 nella base aerea online per le aree coperte, con attribuzione della fonte.
+- Filtri per la qualità e l’età delle posizioni GPS e affinamento prudenziale durante la rilevazione di 20 secondi.
+- Nuova icona dal PNG approvato. Varianti adattiva, monocromatica, tradizionale e schermata di avvio.
+- Prova di aggiornamento dalla 0.2.0 con controllo offline delle mappe, dell’archivio, delle foto, dei PDF e delle impostazioni.
+
 ## v0.2.0-alpha01
 
 Prima versione candidata alla distribuzione di Catasto Italia. Application ID `it.catastoitalia.app`, version code 2.

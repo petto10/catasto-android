@@ -8,21 +8,13 @@ import org.json.JSONObject
 internal const val OPENFREEMAP_TILE_JSON = "https://tiles.openfreemap.org/planet"
 internal const val ROAD_ATTRIBUTION =
     """<a href="https://openfreemap.org">OpenFreeMap</a> · © <a href="https://openmaptiles.org">OpenMapTiles</a> · © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>"""
-private const val SATELLITE_ATTRIBUTION =
-    """<a href="https://cloudless.eox.at">EOxCloudless</a> by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016 &amp; 2017) · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>"""
-private const val CADASTRE_ATTRIBUTION =
-    """Cartografia catastale © <a href="https://geodati.gov.it/geoportale/visualizzazione-metadati/scheda-metadati?metadataid=age%3Afornitura_dati_catasto">Agenzia delle Entrate</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Elaborazione catasto-data."""
-private const val SATELLITE_TILE_URL =
-    "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg"
 private const val FONT = "Noto Sans Regular"
-private const val CADASTRAL_FONT = "Noto Sans Bold"
 
 internal const val SELECTION_SOURCE = "selected-parcel"
 internal const val GPS_SOURCE = "gps"
 internal const val MEASUREMENT_SOURCE = "measurement"
 
 internal data class MapStyle(
-    val packages: List<MapPackage>,
     val baseMap: BaseMap,
     val online: Boolean,
     val offlineRoad: File?,
@@ -47,32 +39,14 @@ internal data class MapStyle(
             }
         }
         if (baseMap == BaseMap.SATELLITE && online) {
-            sources.put(
-                "eox",
-                jsonObject(
-                    "type" to "raster",
-                    "tiles" to jsonArray(SATELLITE_TILE_URL),
-                    "tileSize" to 256,
-                    "maxzoom" to 14,
-                    "attribution" to SATELLITE_ATTRIBUTION,
-                ),
-            )
-            layers.put(layer("eox-layer", "raster", "eox"))
+            sources.put(AGEA_SOURCE, ageaRasterSource())
+            layers.put(layer(AGEA_LAYER, "raster", AGEA_SOURCE))
         }
-
-        for (cadastralPackage in packages) {
-            val key = cadastralPackage.key
-            sources.put("cat-$key", vectorSource(cadastralPackage.file.pmtilesUri(), CADASTRE_ATTRIBUTION))
-        }
-        // Keep sheets and labels above the parcel outlines in all municipalities.
-        for (cadastralPackage in packages) addParcelLines(layers, cadastralPackage.key)
-        for (cadastralPackage in packages) addSheetLine(layers, cadastralPackage.key)
 
         for (source in listOf(SELECTION_SOURCE, GPS_SOURCE, MEASUREMENT_SOURCE)) {
             sources.put(source, jsonObject("type" to "geojson", "data" to JSONObject(EMPTY_COLLECTION)))
         }
         addSelectionLayers(layers)
-        for (cadastralPackage in packages) addParcelLabel(layers, cadastralPackage.key)
         addMeasurementAndGpsLayers(layers)
         return jsonObject(
             "version" to 8,
@@ -157,69 +131,9 @@ internal data class MapStyle(
         )
     }
 
-    private fun addParcelLines(layers: JSONArray, key: String) {
-        layers.put(
-            layer(
-                parcelOutline(key), "line", "cat-$key", "particelle",
-                jsonObject("line-color" to "#493807", "line-width" to widthByZoom(13, 1.15, 19, 3.1)),
-            ).put("minzoom", 13),
-        )
-        layers.put(
-            layer(
-                parcelLine(key), "line", "cat-$key", "particelle",
-                jsonObject("line-color" to "#ffe368", "line-width" to widthByZoom(13, 0.72, 19, 1.8)),
-            ).put("minzoom", 13),
-        )
-    }
-
-    private fun addSheetLine(layers: JSONArray, key: String) {
-        layers.put(
-            layer(
-                sheetLine(key), "line", "cat-$key", "fogli",
-                jsonObject(
-                    "line-color" to if (dark || baseMap == BaseMap.SATELLITE) "#f8b147" else "#824b11",
-                    "line-width" to widthByZoom(12, 1.6, 19, 2.8),
-                    "line-dasharray" to jsonArray(4, 2),
-                ),
-            ).put("minzoom", 12),
-        )
-    }
-
-    private fun addParcelLabel(layers: JSONArray, key: String) {
-        val label = jsonArray("to-string", jsonArray("coalesce", jsonArray("get", "LABEL"), ""))
-        val number = jsonArray("to-string", jsonArray("coalesce", jsonArray("get", "catasto_particella"), ""))
-        val displayText = jsonArray("case", jsonArray("==", label, ""), number, label)
-        val darkBasemap = dark || baseMap == BaseMap.SATELLITE
-        layers.put(
-            layer(
-                parcelLabel(key), "symbol", "cat-$key", "particelle",
-                jsonObject(
-                    "text-color" to if (darkBasemap) "#fff5c3" else "#271e05",
-                    "text-halo-color" to if (darkBasemap) "#19190e" else "#fffbde",
-                    "text-halo-width" to 1.65,
-                ),
-                jsonObject(
-                    "symbol-placement" to "point",
-                    "symbol-sort-key" to jsonArray("length", displayText),
-                    "text-field" to displayText,
-                    "text-font" to jsonArray(CADASTRAL_FONT),
-                    "text-size" to jsonArray(
-                        "interpolate", jsonArray("linear"), jsonArray("zoom"), 15, 11, 17, 14, 19, 17,
-                    ),
-                    "text-letter-spacing" to 0.02,
-                    "text-padding" to 2,
-                ),
-            ).put("minzoom", 15),
-        )
-    }
 }
 
-internal fun parcelLine(key: String) = "cat-$key-parcels"
-internal fun parcelOutline(key: String) = "cat-$key-parcel-casing"
-internal fun sheetLine(key: String) = "cat-$key-sheets"
-internal fun parcelLabel(key: String) = "cat-$key-labels"
-
-private fun File.pmtilesUri() = "pmtiles://${Uri.fromFile(this)}"
+internal fun File.pmtilesUri() = "pmtiles://${Uri.fromFile(this)}"
 
 private fun vectorSource(url: String, attribution: String) =
     jsonObject("type" to "vector", "url" to url, "attribution" to attribution)

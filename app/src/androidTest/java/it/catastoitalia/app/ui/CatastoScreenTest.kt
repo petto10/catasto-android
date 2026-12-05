@@ -30,7 +30,7 @@ class CatastoScreenTest {
                         onFinishWelcome = { state.value = state.value.copy(showWelcome = false) },
                         onSearch = { sentQuery = it },
                     ),
-                ) { modifier -> Box(modifier) }
+                ) { modifier, shown -> if (shown) Box(modifier) }
             }
         }
 
@@ -60,7 +60,7 @@ class CatastoScreenTest {
                         ),
                     ),
                     actions = ScreenActions(),
-                ) { modifier -> Box(modifier) }
+                ) { modifier, shown -> if (shown) Box(modifier) }
             }
         }
 

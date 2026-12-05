@@ -132,6 +132,21 @@ class GeometryTest {
     }
 
     @Test
+    fun refinementExcludesObservationsOutsideTheWindowAndRequiresAFreshEnding() {
+        val origin = Coordinate(9.0, 45.0)
+        fun fixes(vararg millis: Long) = millis.map { GpsFix(origin, 4.0, it) }
+        assertEquals(
+            FixRefinement.Rejected(FixRefinementFailure.STALE_OBSERVATIONS),
+            refineFix(fixes(9_000, 10_000, 15_000, 20_000, 23_000, 32_000), 30_000),
+        )
+        val refined = refineFix(fixes(9_000, 10_000, 15_000, 20_000, 28_000, 32_000), 30_000)
+            as FixRefinement.Success
+        assertEquals(4, refined.usedSamples)
+        assertEquals(28_000L, refined.fix.elapsedMillis)
+        assertTrue(refined.fix.accuracyMeters >= 4.0)
+    }
+
+    @Test
     fun rejectsCoherentMovementBetweenTwoClusters() {
         val origin = Coordinate(9.0, 45.0)
         val local = LocalMetric(origin)

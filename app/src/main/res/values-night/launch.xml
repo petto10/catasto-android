@@ -1,0 +1,4 @@
+<resources>
+    <color name="catasto_launch_background">#102723</color>
+    <bool name="catasto_launch_light_status">false</bool>
+</resources>

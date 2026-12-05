@@ -93,7 +93,7 @@ data class PositionAssessment(
         get() = boundaryDistanceMeters?.let { it <= uncertaintyRadiusMeters } == true
 }
 
-enum class FixRefinementFailure { INSUFFICIENT_SAMPLES, INSUFFICIENT_TIME_SPAN, MOVEMENT }
+enum class FixRefinementFailure { INSUFFICIENT_SAMPLES, INSUFFICIENT_TIME_SPAN, STALE_OBSERVATIONS, MOVEMENT }
 
 sealed interface FixRefinement {
     data class Success(val fix: GpsFix, val usedSamples: Int) : FixRefinement
