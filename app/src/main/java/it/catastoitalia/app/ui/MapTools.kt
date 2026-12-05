@@ -354,6 +354,7 @@ private fun GpsSignal.description(): String = when (this) {
     GpsSignal.LIMITED -> "Qualità GPS limitata"
     GpsSignal.WEAK -> "Segnale GPS debole. La posizione può oscillare."
     GpsSignal.INSUFFICIENT -> "Precisione GPS insufficiente per individuare una particella."
+    GpsSignal.UNSTABLE -> "Posizione GPS instabile. Attendi una nuova rilevazione."
     GpsSignal.NO_RECENT_FIX -> "Segnale GPS assente o non recente."
     GpsSignal.PRECISE_PERMISSION_REQUIRED -> "Abilita la posizione precisa per identificare la particella."
     GpsSignal.UNAVAILABLE -> "GPS non disponibile."

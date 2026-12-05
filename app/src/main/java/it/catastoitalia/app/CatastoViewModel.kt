@@ -428,6 +428,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         if (!_screen.value.location.active) return
         when (status) {
             DeviceGpsStatus.SEARCHING -> {
+                resetLocation()
                 _screen.update { it.copy(location = LocationStatus(active = true, signal = GpsSignal.SEARCHING)) }
                 expireLocationAfter(MAX_FIX_AGE_MILLIS)
             }
@@ -452,7 +453,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             GpsFixFilter.Decision.UNCONFIRMED_JUMP -> {
                 pendingGpsJump = true
                 pendingReliable = null
-                clearPositionAssessment(message = "Posizione GPS instabile. Attendi una nuova rilevazione.")
+                clearPositionAssessment(signal = GpsSignal.UNSTABLE)
                 _map.update { it.copy(gps = null) }
                 return
             }
@@ -509,12 +510,16 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
-    private fun clearPositionAssessment(fix: GpsFix? = null, message: String? = null) {
+    private fun clearPositionAssessment(
+        fix: GpsFix? = null,
+        message: String? = null,
+        signal: GpsSignal = fix?.signal() ?: GpsSignal.NO_RECENT_FIX,
+    ) {
         lastAssessment = null
         _screen.update { state ->
             state.copy(location = LocationStatus(
                 active = true,
-                signal = fix?.signal() ?: GpsSignal.NO_RECENT_FIX,
+                signal = signal,
                 precisionMetres = fix?.accuracyMeters,
                 message = message,
                 resampleProgress = state.location.resampleProgress,
