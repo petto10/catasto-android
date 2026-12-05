@@ -26,6 +26,7 @@ import it.catastoitalia.app.ui.ExportFormat
 import it.catastoitalia.app.ui.MeasureMode
 import it.catastoitalia.app.ui.ParcelInfo
 import it.catastoitalia.app.ui.ScreenActions
+import it.catastoitalia.app.ui.TermsGate
 import it.catastoitalia.app.ui.ThemeMode
 import it.catastoitalia.map.BaseMap as NativeBaseMap
 import it.catastoitalia.map.CadastreMap
@@ -33,6 +34,7 @@ import it.catastoitalia.photo.PhotoCaptureContract
 import kotlinx.coroutines.CancellationException
 import java.io.File
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -80,6 +82,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val requestSurveyLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (hasPreciseLocation()) model.startSurveyAcquisition()
+        else model.surveyLocationPermissionDenied()
+    }
+
     private val requestNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     private val createDocument = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -109,7 +116,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     launch {
-                        model.screen.map { it.mapPreferences.headingUp }.distinctUntilChanged().collect(device::setCompass)
+                        combine(model.screen, model.termsAcceptance) { state, acceptance ->
+                            acceptance != null && state.mapPreferences.headingUp
+                        }.distinctUntilChanged().collect(device::setCompass)
                     }
                     launch { model.survey.events.collect(::handleSurveyEvent) }
                     awaitCancellation()
@@ -136,6 +145,7 @@ class MainActivity : ComponentActivity() {
             onStopLocation = { model.setLocationEnabled(false) },
             onNorth = model::north,
             onResample = model::resample,
+            onSampleSurveyGps = ::acquireSurveyPosition,
             onMeasure = model::setMeasurement,
             onUndoMeasure = model::undoMeasurement,
             onClearMeasure = model::clearMeasurement,
@@ -156,6 +166,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state = model.screen.collectAsStateWithLifecycle().value
+            val acceptance = model.termsAcceptance.collectAsStateWithLifecycle().value
             val map = model.map.collectAsStateWithLifecycle().value
             val prefs = state.mapPreferences
             val dark = state.themeMode == ThemeMode.DARK ||
@@ -166,7 +177,11 @@ class MainActivity : ComponentActivity() {
                 BaseMap.CADASTRE -> NativeBaseMap.CADASTRAL
             }
             CatastoTheme(state.themeMode) {
-                CatastoScreen(state, actions) { modifier, mapVisible ->
+                if (acceptance == null) {
+                    TermsGate(state, actions, model::acceptTerms)
+                    return@CatastoTheme
+                }
+                CatastoScreen(state, actions, acceptance) { modifier, mapVisible ->
                     CadastreMap(
                         modifier = modifier,
                         packages = map.packages,
@@ -248,6 +263,11 @@ class MainActivity : ComponentActivity() {
         } else {
             requestLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
         }
+    }
+
+    private fun acquireSurveyPosition() {
+        if (hasPreciseLocation()) model.startSurveyAcquisition()
+        else requestSurveyLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 
     private fun enableDownloadNotifications() {

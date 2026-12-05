@@ -28,6 +28,7 @@ internal fun SurveyArchive(
     actions: SurveyActions,
     onAddParcelToInspection: (String) -> Unit,
     onReport: (ReportTarget) -> Unit,
+    readOnly: Boolean = false,
 ) {
     var inspections by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -51,6 +52,7 @@ internal fun SurveyArchive(
             actions,
             onBack = { selectedParcelId = null },
             onReport = { onReport(ReportTarget.SavedParcel(selectedParcel.id)) },
+            readOnly = readOnly,
         )
         selectedInspection != null -> InspectionDetail(
             selectedInspection,
@@ -59,6 +61,7 @@ internal fun SurveyArchive(
             onEdit = { editingInspection = true },
             onAddParcel = { onAddParcelToInspection(selectedInspection.id) },
             onReport = onReport,
+            readOnly = readOnly,
         )
         else -> {
             val words = remember(query) { query.trim().split(Regex("\\s+")).filter { it.isNotBlank() } }
@@ -123,7 +126,7 @@ internal fun SurveyArchive(
                             Text(if (active > 0) "Filtri ($active)" else "Filtri")
                         }
                         Spacer(Modifier.weight(1f))
-                        if (inspections) {
+                        if (inspections && !readOnly) {
                             FilledTonalButton(
                                 onClick = { editingInspection = true },
                                 modifier = Modifier.testTag("inspection-new"),
@@ -149,7 +152,8 @@ internal fun SurveyArchive(
                     if (filteredInspections.isEmpty()) {
                         item {
                             if (state.inspections.isEmpty()) {
-                                EmptyPanel(Icons.Outlined.FolderOpen, "Nessun sopralluogo", "Crea un sopralluogo per raggruppare mappali, foto e annotazioni.")
+                                EmptyPanel(Icons.Outlined.FolderOpen, "Nessun sopralluogo",
+                                    if (readOnly) "L’archivio dei sopralluoghi è vuoto." else "Crea un sopralluogo per raggruppare mappali, foto e annotazioni.")
                             } else {
                                 EmptyPanel(Icons.Outlined.SearchOff, "Nessuna corrispondenza", "Prova altri termini o modifica i filtri.")
                             }
@@ -168,7 +172,8 @@ internal fun SurveyArchive(
                     if (savedParcels.isEmpty()) {
                         item {
                             if (state.savedParcels.isEmpty()) {
-                                EmptyPanel(Icons.Outlined.GridOn, "Nessun mappale salvato", "Apri un mappale sulla mappa e salvalo nell’archivio.")
+                                EmptyPanel(Icons.Outlined.GridOn, "Nessun mappale salvato",
+                                    if (readOnly) "L’archivio dei mappali è vuoto." else "Apri un mappale sulla mappa e salvalo nell’archivio.")
                             } else {
                                 EmptyPanel(Icons.Outlined.SearchOff, "Nessuna corrispondenza", "Prova altri termini o modifica i filtri.")
                             }
@@ -187,7 +192,7 @@ internal fun SurveyArchive(
         }
     }
 
-    if (editingInspection) {
+    if (editingInspection && !readOnly) {
         InspectionEditor(
             initial = selectedInspection?.details ?: InspectionDraft(),
             editing = selectedInspection != null,

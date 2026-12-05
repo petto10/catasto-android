@@ -1,0 +1,50 @@
+--- a/app/src/androidTest/java/it/catastoitalia/app/release/SignedUpgradeTest.kt
++++ b/app/src/androidTest/java/it/catastoitalia/app/release/SignedUpgradeTest.kt
+@@ -6,0 +7 @@
++import android.media.ExifInterface
+@@ -69 +70 @@
+-            assertEquals(2L, versionCode(context))
++            assertEquals(3L, versionCode(context))
+@@ -84 +85 @@
+-                .putBoolean("vibrazione", true).putFloat("opacita", 0.65f)
++                .putBoolean("vibrazione", true).putFloat("opacita", 0.65f).putFloat("opacita_ortofoto", 0.55f)
+@@ -122 +123,4 @@
+-        val selection = SurveyFix(parcel.coordinate.latitude, parcel.coordinate.longitude, 5.0, System.currentTimeMillis())
++        val selection = SurveyFix(
++            parcel.coordinate.latitude + 0.00015, parcel.coordinate.longitude - 0.0001, 5.0,
++            System.currentTimeMillis(), assessment = "BORDER", boundaryDistanceMetres = 2.5,
++        )
+@@ -142 +146,4 @@
+-            reference, SurveyOrigin.GPS, selection, title = "Mappale archiviato", notes = "Nota del mappale", inspectionId = survey.id,
++            reference, SurveyOrigin.MANUAL, selection, title = "Mappale archiviato", notes = "Nota del mappale", inspectionId = survey.id,
++        )
++        val partial = store.saveEntry(
++            reference, SurveyOrigin.MANUAL, selection.copy(accuracyMetres = null), title = "Posizione senza stima",
+@@ -144 +151,2 @@
+-        val capture = store.prepareCapture(reference, SurveyOrigin.GPS, selection, entry.id, survey.id)
++        val manual = store.saveEntry(reference, SurveyOrigin.MANUAL, title = "Selezione senza GPS")
++        val capture = store.prepareCapture(reference, SurveyOrigin.MANUAL, selection, entry.id, survey.id)
+@@ -153,0 +162,7 @@
++        ExifInterface(original.absolutePath).apply {
++            setAttribute(ExifInterface.TAG_GPS_LATITUDE, "45/1,50/1,12/1")
++            setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF, "N")
++            setAttribute(ExifInterface.TAG_GPS_LONGITUDE, "8/1,57/1,20/1")
++            setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF, "E")
++            saveAttributes()
++        }
+@@ -171,0 +187,8 @@
++            val shot = requireNotNull(stored.shotFix)
++            assertEquals(45.8366666667, shot.latitude, 0.0000001)
++            assertEquals(8.9555555556, shot.longitude, 0.0000001)
++            coordinator.importLogo(Uri.fromFile(original))
++            withTimeout(30_000) { coordinator.state.first { it.reportLogoName != null } }
++            val logoHash = context.filesDir.resolve("survey/report-logo").sha256()
++            assertEquals(originalHash, logoHash)
++
+@@ -179 +202,5 @@
+-                .put("reportSha256", pdf.sha256()).put("selectionAt", selection.timestampMillis)
++                .put("reportSha256", pdf.sha256()).put("logoSha256", logoHash)
++                .put("partialId", partial.id).put("manualId", manual.id)
++                .put("selectionAt", selection.timestampMillis).put("selectionLatitude", selection.latitude)
++                .put("selectionLongitude", selection.longitude).put("shotAt", shot.timestampMillis)
++                .put("shotLatitude", shot.latitude).put("shotLongitude", shot.longitude)

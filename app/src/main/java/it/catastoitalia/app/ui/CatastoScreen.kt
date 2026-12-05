@@ -20,6 +20,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import it.catastoitalia.app.R
+import it.catastoitalia.app.TermsAcceptance
 
 private enum class Destination(val title: String, val tag: String, val icon: ImageVector) {
     MAP("Mappa", "tab-map", Icons.Outlined.Map),
@@ -34,7 +35,12 @@ private val mainDestinations = Destination.entries.filter { it != Destination.SE
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (Modifier, Boolean) -> Unit) {
+internal fun CatastoScreen(
+    state: ScreenState,
+    actions: ScreenActions,
+    acceptance: TermsAcceptance? = null,
+    map: @Composable (Modifier, Boolean) -> Unit,
+) {
     var destination by rememberSaveable { mutableStateOf(Destination.MAP) }
     var showLayers by rememberSaveable { mutableStateOf(false) }
     var showMeasure by rememberSaveable { mutableStateOf(false) }
@@ -164,7 +170,7 @@ fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (
                                         },
                                         onRemove = actions.onToggleFavorite,
                                     )
-                                    Destination.SETTINGS -> SettingsScreen(state, actions) { showRoadDownload = true }
+                                    Destination.SETTINGS -> SettingsScreen(state, actions, acceptance) { showRoadDownload = true }
                                 }
                             }
                         }
@@ -292,8 +298,11 @@ fun CatastoScreen(state: ScreenState, actions: ScreenActions, map: @Composable (
         )
     }
 
-    state.survey.capturePrompt?.let { CaptureReferenceDialog(it, state.survey.inspections, actions.survey) }
+    state.survey.capturePrompt?.let {
+        CaptureReferenceDialog(it, state.survey.inspections, actions.survey, state.location, actions.onSampleSurveyGps)
+    }
     reportTarget?.let { ReportOptionsDialog(it, state.survey, actions.survey) { reportTarget = null } }
+    ReportConsentDialogs(state.survey, actions.survey)
     val pendingAssociation = chooseInspectionFor
     if (pendingAssociation != null && pendingAssociation.parcel != null && !createInspection) {
         ChooseInspectionDialog(

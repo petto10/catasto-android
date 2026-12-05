@@ -27,7 +27,7 @@ internal fun Canvas.drawReportMap(item: ReportParcel, gps: ReportGps?, top: Floa
     val coordinates = LocalMapCoordinates(item.parcel.coordinate)
     val points = vertices.map(coordinates::get)
     val bounds = PointBounds(points)
-    val gpsPoint = gps?.fix?.coordinate?.let(coordinates::get)
+    val gpsPoint = gps?.coordinate?.let(coordinates::get)
     val includeGps = gpsPoint != null && bounds.near(gpsPoint)
     if (includeGps) bounds.include(requireNotNull(gpsPoint))
     val map = MapProjection(frame, bounds, coordinates)
@@ -44,8 +44,8 @@ internal fun Canvas.drawReportMap(item: ReportParcel, gps: ReportGps?, top: Floa
     }
     if (includeGps) {
         val point = map.projected(requireNotNull(gpsPoint))
-        val radius = (requireNotNull(gps).fix.accuracyMeters * map.unitsPerMetre).toFloat()
-        if (radius.isFinite() && radius > 0) {
+        val radius = gps?.accuracyMeters?.let { (it * map.unitsPerMetre).toFloat() }
+        if (radius != null && radius.isFinite() && radius > 0) {
             drawCircle(point.x, point.y, radius, fill(Color.argb(44, 32, 126, 202)))
             drawCircle(point.x, point.y, radius, stroke(Ink.blue, 0.6f))
         }
@@ -65,7 +65,11 @@ internal fun Canvas.drawReportMap(item: ReportParcel, gps: ReportGps?, top: Floa
     }
     if (gps != null) {
         drawCircle(frame.right - 131, frame.bottom + 14, 2.4f, fill(Ink.blue))
-        val text = if (includeGps) "GPS e precisione stimata" else "GPS fuori inquadratura"
+        val text = when {
+            !includeGps -> "GPS fuori inquadratura"
+            gps.accuracyMeters == null -> "Punto GPS"
+            else -> "GPS e precisione stimata"
+        }
         putText(text, frame.right - 123, frame.bottom + 9, 123f, 8.5f, Ink.muted)
     }
 }

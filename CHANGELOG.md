@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.2.2-alpha01
+
+Application ID `it.catastoitalia.app`, version code 4.
+
+- Conferma del rilievo prima di salvare un mappale o di aprire la fotocamera. Mostra posizione dell’operatore, precisione, età e qualità del fix, con nuova acquisizione di 20 secondi e salvataggio manuale confermato.
+- Associazione del fix valido anche a una selezione catastale manuale. I nuovi rilievi distinguono il punto dell’operatore, la geometria catastale e le coordinate effettive dello scatto disponibili nei metadati.
+- PDF con coordinate GPS anche in assenza della sola precisione. Il report include data, distanza dal confine e affidabilità quando registrate.
+- Impostazioni **Report PDF** per logo, intestazione, organizzazione, ufficio, rilevatore, titolo e sezioni. Le modifiche a un singolo PDF sono indipendenti dai valori predefiniti.
+- Condizioni d’uso e informativa privacy consultabili offline. Accettazione delle condizioni registrata sul dispositivo, con accesso all’esportazione dei dati esistenti anche durante la mancata accettazione.
+- Conferma dei diritti per loghi e intestazioni e dichiarazione esplicita a ogni generazione PDF. Gli allegati PDF conservano i dati tecnici e le attribuzioni delle fonti.
+
 ## v0.2.1-alpha01
 
 Application ID `it.catastoitalia.app`, version code 3.

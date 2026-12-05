@@ -6,7 +6,7 @@ on:
       version:
         description: Versione da preparare, incluso il prefisso v
         required: true
-        default: v0.2.1-alpha01
+        default: v0.2.2-alpha01
         type: string
       verification_run:
         description: ID della verifica automatica riuscita su main per lo stesso commit
@@ -131,7 +131,11 @@ jobs:
         run: |
           set -euo pipefail
           apk="Catasto-Italia-$VERSION.apk"
-          (cd build/signed && sha256sum --strict -c SHA256SUMS.txt && test -s "$apk")
+          (cd build/signed && sha256sum "$apk" | cmp - SHA256SUMS.txt)
+          certificate=$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "build/signed/$apk" \
+            | awk -F ': ' '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print tolower($2)}')
+          # Public certificate fingerprint of the first published update chain.
+          [[ "$certificate" == 7f99420ffb4ebfde4c5ded9836b33803f7583a31afc2de1f64bc7f90facfdde9 ]]
           notes="$RUNNER_TEMP/catasto-release-notes.md"
           awk -v heading="## $VERSION" '$0 == heading { section=1; next } section && /^## / { exit } section' CHANGELOG.md > "$notes"
           test -s "$notes"
@@ -143,5 +147,27 @@ jobs:
           else
             [[ "$?" == 2 ]]
           fi
-          gh release create "$VERSION" "build/signed/$apk" build/signed/SHA256SUMS.txt CHANGELOG.md \
-            --target "$GITHUB_SHA" --prerelease --title "Catasto Italia $VERSION" --notes-file "$notes"
+          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.tag_name == \"$VERSION\") | .id")
+          if [[ -z "$release_id" ]]; then
+            gh release create "$VERSION" --target "$GITHUB_SHA" --draft --prerelease \
+              --title "Catasto Italia $VERSION" --notes-file "$notes"
+            release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+              --jq ".[] | select(.tag_name == \"$VERSION\") | .id")
+          fi
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          draft="repos/$GITHUB_REPOSITORY/releases/$release_id"
+          release=$(gh api "$draft")
+          jq -e --arg sha "$GITHUB_SHA" --arg version "$VERSION" \
+            '.draft and .prerelease and .tag_name == $version and .target_commitish == $sha' <<< "$release"
+
+          for asset in "build/signed/$apk" build/signed/SHA256SUMS.txt CHANGELOG.md; do
+            name=${asset##*/}
+            digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f1)"
+            if ! jq -e --arg name "$name" 'any(.assets[]; .name == $name)' <<< "$release" > /dev/null; then
+              gh release upload "$VERSION" "$asset"
+            fi
+            gh api "$draft" | jq -e --arg name "$name" --arg digest "$digest" \
+              'any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)'
+          done
+          gh release edit "$VERSION" --draft=false --prerelease

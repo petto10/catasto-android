@@ -6,7 +6,6 @@ import it.catastoitalia.app.ui.PositionCertainty
 import it.catastoitalia.app.ui.RecordedFix
 import it.catastoitalia.app.ui.RecordedParcel
 import it.catastoitalia.cadastre.Coordinate
-import it.catastoitalia.cadastre.GpsFix
 import it.catastoitalia.cadastre.Parcel
 import it.catastoitalia.cadastre.ParcelKey
 import it.catastoitalia.cadastre.Polygon
@@ -108,10 +107,10 @@ internal fun SurveyReference.forReport(
     photos: List<ReportImage> = emptyList(),
     nearby: List<Polygon> = emptyList(),
 ): ReportParcel {
-    val recordedFix = fix
-    val gps = recordedFix?.accuracyMetres?.takeIf { it > 0 }?.let { accuracy ->
+    val gps = fix?.let { recordedFix ->
         ReportGps(
-            fix = GpsFix(Coordinate(recordedFix.longitude, recordedFix.latitude), accuracy, 0),
+            coordinate = Coordinate(recordedFix.longitude, recordedFix.latitude),
+            accuracyMeters = recordedFix.accuracyMetres?.takeIf { it > 0 },
             assessment = when (recordedFix.assessment) {
                 "RELIABLE" -> "Compatibilità GPS con un solo mappale"
                 "BORDER" -> "Vicinanza al confine"
@@ -120,7 +119,7 @@ internal fun SurveyReference.forReport(
                 else -> null
             },
             boundaryDistanceMeters = recordedFix.boundaryDistanceMetres,
-            capturedAt = Instant.ofEpochMilli(recordedFix.timestampMillis),
+            capturedAt = recordedFix.timestampMillis.takeIf { it > 0 }?.let(Instant::ofEpochMilli),
         )
     }
     return ReportParcel(

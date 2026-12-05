@@ -9,6 +9,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkInfo
 import it.catastoitalia.app.MainActivity
+import it.catastoitalia.app.acceptTermsForTest
 import it.catastoitalia.cadastre.CadastreDatabase
 import it.catastoitalia.cadastre.Coordinate
 import it.catastoitalia.cadastre.GpsCatalog
@@ -119,6 +120,7 @@ class PublishedDownloadTest {
         preferences.edit().putBoolean("benvenuto", true).putBoolean("basi_online", false)
             .putString("base", if (roadCoverage != null) "ROAD" else "CADASTRE").putBoolean("particelle", true).commit()
         try {
+            acceptTermsForTest()
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 for (check in checks) {
                     var map: MapLibreMap? = null
