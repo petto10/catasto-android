@@ -21,6 +21,7 @@ import it.catastoitalia.packages.MunicipalityId
 import it.catastoitalia.packages.OfflinePackages
 import java.io.DataInputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -37,7 +38,6 @@ import org.junit.runner.RunWith
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
-import org.maplibre.android.maps.MapView
 
 @RunWith(AndroidJUnit4::class)
 class PublishedDownloadTest {
@@ -122,47 +122,54 @@ class PublishedDownloadTest {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 for (check in checks) {
                     var map: MapLibreMap? = null
-                    var mapView: MapView? = null
+                    var requestedMap = false
                     var moved = false
-                    var frameDrawn = false
-                    val frameListener = MapView.OnDidFinishRenderingFrameListener { complete, _, _ ->
-                        if (moved && complete) frameDrawn = true
-                    }
+                    var lastStatus = "vista cartografica assente"
                     val requireRoad = roadCoverage == check.code
                     try {
-                        withTimeout(120_000) {
+                        withTimeout(60_000) {
                             var matchingChecks = 0
                             while (matchingChecks < 2) {
+                                // The Compose rule advances recompositions when synchronized. Polling only
+                                // the native view can leave the installed package state waiting for a frame.
+                                compose.waitForIdle()
                                 var featuresVisible = false
                                 scenario.onActivity { activity ->
                                     val view = activity.window.decorView.findNativeMapView() ?: return@onActivity
-                                    if (mapView == null) {
-                                        mapView = view
-                                        view.addOnDidFinishRenderingFrameListener(frameListener)
+                                    lastStatus = "vista ${view.width}×${view.height}, attesa mappa nativa"
+                                    if (!requestedMap) {
+                                        requestedMap = true
                                         view.getMapAsync { map = it }
                                     }
                                     val nativeMap = map ?: return@onActivity
+                                    lastStatus = "mappa nativa pronta, attesa stile"
+                                    val style = nativeMap.style ?: return@onActivity
                                     if (!moved && view.width > 0 && view.height > 0) {
                                         val point = check.coordinate
                                         moved = true
                                         nativeMap.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(point.latitude, point.longitude), 17.0))
+                                        return@onActivity
                                     }
-                                    val style = nativeMap.style ?: return@onActivity
                                     val viewBounds = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
                                     val parcelLayers = style.layers
                                         .filter { it.id.endsWith("-parcels") && check.code in it.id }
                                         .map { it.id }
                                         .toTypedArray()
-                                    featuresVisible = frameDrawn && parcelLayers.isNotEmpty() &&
-                                        nativeMap.queryRenderedFeatures(viewBounds, *parcelLayers).isNotEmpty() &&
-                                        (!requireRoad || nativeMap.queryRenderedFeatures(viewBounds, "road-street").isNotEmpty())
+                                    val parcelFeatures = if (parcelLayers.isEmpty()) 0 else
+                                        nativeMap.queryRenderedFeatures(viewBounds, *parcelLayers).size
+                                    val roadRendered = !requireRoad ||
+                                        nativeMap.queryRenderedFeatures(viewBounds, "road-street").isNotEmpty()
+                                    val sources = style.sources.filter { it.id.startsWith("cat-") }.map { it.id }
+                                    lastStatus = "zoom ${nativeMap.cameraPosition.zoom}, sorgenti $sources, " +
+                                        "livelli particelle ${parcelLayers.size}, geometrie renderizzate $parcelFeatures, strade $roadRendered"
+                                    featuresVisible = parcelFeatures > 0 && roadRendered
                                 }
                                 matchingChecks = if (featuresVisible) matchingChecks + 1 else 0
                                 if (matchingChecks < 2) delay(250)
                             }
                         }
-                    } finally {
-                        scenario.onActivity { mapView?.removeOnDidFinishRenderingFrameListener(frameListener) }
+                    } catch (error: TimeoutCancellationException) {
+                        throw AssertionError("Rendering PMTiles ${check.code} non verificato dopo 60 s. $lastStatus", error)
                     }
                     val bitmap = captureMapWindow(scenario)
                     val directory = context.filesDir.resolve("evidence").apply { mkdirs() }

@@ -26,7 +26,7 @@ Con GitHub CLI autenticato come amministratore del repository, il file si può i
 2. Avviare il workflow **Firma APK Android** sullo stesso `main` indicando la versione e l’identificativo di quella verifica. Il workflow controlla ramo, commit ed esito prima di accedere all’ambiente di firma.
 3. Scaricare l’artefatto firmato e verificare `SHA256SUMS.txt`. Il workflow controlla allineamento, validità della firma e corrispondenza con l’impronta configurata. Il keystore temporaneo viene eliminato al termine del comando di firma. [Apksigner](https://developer.android.com/tools/apksigner)
 
-Per impostazione predefinita il workflow prepara solo l’artefatto. Per pubblicarlo direttamente come pre-release su GitHub, avviare lo stesso workflow con l’opzione `publish`. Il passaggio di pubblicazione richiede la firma riuscita, ricontrolla il checksum e allega APK firmato e `SHA256SUMS.txt`. Le note provengono dalla sezione della versione nel changelog.
+Per impostazione predefinita il workflow prepara solo l’artefatto. Per pubblicarlo direttamente come pre-release su GitHub, avviare lo stesso workflow con l’opzione `publish`. Il passaggio di pubblicazione richiede la firma riuscita, ricontrolla il checksum e allega APK firmato, `SHA256SUMS.txt` e `CHANGELOG.md`. Le note provengono dalla sezione della versione nel changelog.
 
 ## Prova di aggiornamento
 

@@ -124,17 +124,23 @@ class AgeaRenderingTest {
         compose.onNodeWithTag("ortho-opacity").performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { set ->
             assertTrue(set(0.35f))
         }
-        withTimeout(10_000) {
-            var applied = false
-            while (!applied) {
-                scenario.onActivity {
+        var nativeOpacity: Float? = null
+        var storedOpacity: Float? = null
+        val applied = withTimeoutOrNull(10_000) {
+            while (nativeOpacity?.let { abs(it - 0.35f) < 0.005f } != true) {
+                // Idle the Compose test clock before reading the native layer updated by AndroidView.
+                compose.waitForIdle()
+                scenario.onActivity { activity ->
                     assertSame("L’opacità non deve ricaricare lo stile", base.style, base.map.style)
-                    val opacity = base.style.getLayerAs<RasterLayer>("agea-ortofoto")?.rasterOpacity?.value
-                    applied = opacity != null && abs(opacity - 0.35f) < 0.005f
+                    nativeOpacity = base.style.getLayerAs<RasterLayer>("agea-ortofoto")?.rasterOpacity?.value
+                    storedOpacity = activity.getSharedPreferences("catasto", Context.MODE_PRIVATE)
+                        .getFloat("opacita_ortofoto", 1f)
                 }
-                if (!applied) delay(100)
+                if (nativeOpacity?.let { abs(it - 0.35f) < 0.005f } != true) delay(100)
             }
-        }
+            true
+        } ?: false
+        assertTrue("Opacità AGEA attesa 0,35, layer=$nativeOpacity, preferenza=$storedOpacity", applied)
     }
 
     // The test hides cadastral overlays. Sampling the central map area rejects

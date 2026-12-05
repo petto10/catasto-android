@@ -45,36 +45,40 @@ done
 
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+app_status=0
 adb shell am instrument -w -r \
     -e liveRelease "${CATASTO_RUN_LIVE_RELEASE:-true}" \
     -e testRoad "${CATASTO_TEST_ROAD:-false}" \
     -e testAgea "${CATASTO_TEST_AGEA:-false}" \
     -e surveyEvidence "${CATASTO_TEST_SURVEY:-true}" \
-    it.catastoitalia.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$report/app-instrumentation.txt"
-grep -Eq '^OK \([1-9][0-9]* tests?\)' "$report/app-instrumentation.txt"
+    it.catastoitalia.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$report/app-instrumentation.txt" || app_status=1
+grep -Eq '^OK \([1-9][0-9]* tests?\)' "$report/app-instrumentation.txt" || app_status=1
+
+collect_capture() {
+    local name="$1" capture="$report/$1.png"
+    if ! adb exec-out run-as it.catastoitalia.app cat "files/evidence/$name.png" > "$capture" || ! test -s "$capture"; then
+        rm -f "$capture"
+        app_status=1
+    fi
+}
 
 if [[ "${CATASTO_TEST_AGEA:-false}" == true ]]; then
-    adb exec-out run-as it.catastoitalia.app cat files/evidence/A898-ortofoto-agea.png > "$report/A898-ortofoto-agea.png"
-    test -s "$report/A898-ortofoto-agea.png"
+    collect_capture A898-ortofoto-agea
 fi
 
 if [[ "${CATASTO_RUN_LIVE_RELEASE:-true}" == true ]]; then
     for code in A898 F205; do
-        adb exec-out run-as it.catastoitalia.app cat "files/evidence/$code-mappa.png" > "$report/$code-mappa.png"
-        test -s "$report/$code-mappa.png"
+        collect_capture "$code-mappa"
     done
 fi
 
 if [[ "${CATASTO_TEST_SURVEY:-true}" == true ]]; then
     for name in sopralluogo-conferma-foto sopralluogo-opzioni-pdf sopralluogo-bizzarone; do
-        adb exec-out run-as it.catastoitalia.app cat "files/evidence/$name.png" > "$report/$name.png"
-        test -s "$report/$name.png"
+        collect_capture "$name"
     done
 fi
 
-for theme in chiaro scuro; do
-    name="diagnostica-$theme"
-    adb exec-out run-as it.catastoitalia.app cat "files/evidence/$name.png" > "$report/$name.png"
-    test -s "$report/$name.png"
-done
-bash .github/scripts/test-diagnostics-crash.sh "$report"
+collect_capture diagnostica-chiaro
+collect_capture diagnostica-scuro
+bash .github/scripts/test-diagnostics-crash.sh "$report" || app_status=1
+exit "$app_status"

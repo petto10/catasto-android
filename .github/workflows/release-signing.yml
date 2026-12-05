@@ -143,5 +143,5 @@ jobs:
           else
             [[ "$?" == 2 ]]
           fi
-          gh release create "$VERSION" "build/signed/$apk" build/signed/SHA256SUMS.txt \
+          gh release create "$VERSION" "build/signed/$apk" build/signed/SHA256SUMS.txt CHANGELOG.md \
             --target "$GITHUB_SHA" --prerelease --title "Catasto Italia $VERSION" --notes-file "$notes"
