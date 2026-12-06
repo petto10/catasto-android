@@ -1,6 +1,8 @@
 package it.catastoitalia.app.release
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.ConnectivityManager
 import android.os.Build
@@ -9,11 +11,14 @@ import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import it.catastoitalia.app.ReportDefaultsStore
+import it.catastoitalia.app.SurveyCoordinator
+import it.catastoitalia.app.SurveyEvent
 import it.catastoitalia.app.TermsAcceptanceStore
 import it.catastoitalia.app.rightsIdentity
 import it.catastoitalia.app.geoJson
 import it.catastoitalia.app.ui.ReportDefaults
 import it.catastoitalia.app.ui.ReportSection
+import it.catastoitalia.app.ui.ReportTarget
 import it.catastoitalia.cadastre.CadastreDatabase
 import it.catastoitalia.cadastre.Parcel
 import it.catastoitalia.cadastre.ParcelQuery
@@ -25,7 +30,10 @@ import it.catastoitalia.survey.SurveyOrigin
 import it.catastoitalia.survey.SurveyStore
 import java.io.File
 import java.security.MessageDigest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -72,6 +80,7 @@ class SignedUpgradeTest {
             assertEquals(defaults, reportSettings.read())
             assertEquals(previous.getLong("termsAt"), terms.readCurrent()?.acceptedAtMillis)
             assertTrue(!reportSettings.requiresRights(configuredIdentity))
+            verifyDefaultLogoInNewPdf(context, reportSettings.read(), survey.getString("entryId"))
         } else {
             assertNull("La versione precedente richiede l’accettazione delle nuove condizioni", terms.readCurrent())
             assertTrue(reportSettings.requiresRights(reportSettings.read().options().rightsIdentity(reportSettings.logo)))
@@ -79,6 +88,37 @@ class SignedUpgradeTest {
             verifySurvey(context, parcel, survey)
             reportSettings.save(defaults, configuredIdentity)
             marker.writeText(previous.put("termsAt", terms.accept().acceptedAtMillis).toString())
+        }
+    }
+
+    private suspend fun verifyDefaultLogoInNewPdf(context: Context, configured: ReportDefaults, entryId: String) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            val coordinator = SurveyCoordinator(
+                context, scope, snapshot = { _, _ -> null }, currentCandidates = { emptyList() },
+                nearbyBoundaries = { emptyList() }, needsConfirmation = { false }, message = {},
+            )
+            coordinator.actions.onCreateReport(ReportTarget.SavedParcel(entryId), configured.options().copy(share = false))
+            val confirmation = requireNotNull(withTimeout(20_000) { coordinator.state.first { it.reportConsent != null }.reportConsent })
+            assertTrue(confirmation.generatesPdf && !confirmation.requiresRights)
+            coordinator.actions.onConfirmReportConsent(confirmation.token, false, true)
+            val export = withTimeout(20_000) { coordinator.events.first() } as SurveyEvent.SaveFile
+            val descriptor = ParcelFileDescriptor.open(export.file, ParcelFileDescriptor.MODE_READ_ONLY)
+            PdfRenderer(descriptor).use { renderer ->
+                renderer.openPage(0).use { page ->
+                    val image = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        page.render(image, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        // The v0.2.1 baseline logo is the solid blue JPEG used to verify photo persistence.
+                        val logo = image.getPixel(60, 48)
+                        assertTrue("Logo predefinito assente dalla nuova relazione", Color.blue(logo) > 200 && Color.red(logo) < 40)
+                    } finally {
+                        image.recycle()
+                    }
+                }
+            }
+        } finally {
+            scope.cancel()
         }
     }
 
