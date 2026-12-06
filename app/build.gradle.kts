@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val legalAssets = layout.buildDirectory.dir("generated/legalAssets")
+val bundleLegalDocuments by tasks.registering(Sync::class) {
+    from(rootProject.layout.projectDirectory) {
+        include("TERMS_OF_USE.md", "PRIVACY.md", "DISCLAIMER.md")
+    }
+    into(legalAssets.map { it.dir("legal") })
+}
+
 android {
     namespace = "it.catastoitalia.app"
     compileSdk = 36
@@ -12,10 +20,12 @@ android {
         applicationId = "it.catastoitalia.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1-alpha01"
+        versionCode = 4
+        versionName = "0.2.2-alpha01"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    sourceSets["main"].assets.srcDir(legalAssets)
 
     packaging.resources.excludes += setOf(
         "META-INF/LICENSE", "META-INF/LICENSE.txt", "META-INF/NOTICE", "META-INF/NOTICE.txt",
@@ -31,6 +41,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+tasks.named("preBuild") { dependsOn(bundleLegalDocuments) }
 
 kotlin {
     compilerOptions {

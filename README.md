@@ -4,6 +4,8 @@ App Android nativa per consultare la cartografia catastale italiana, a partire d
 
 **Catasto Italia è un’app non ufficiale.** Le stime GPS e le misure geometriche sono indicative e non sostituiscono un rilievo professionale. La superficie mostrata è calcolata dalla geometria pubblicata. L’app non accede alle superfici censuarie, alle visure o ai dati dei proprietari.
 
+Le condizioni d’uso, l’informativa privacy e le avvertenze sono consultabili anche dall’app. [Condizioni d’uso](TERMS_OF_USE.md) · [Informativa privacy](PRIVACY.md) · [Avvertenze](DISCLAIMER.md) · [Punti legali da verificare](docs/verifica-legale.md)
+
 ## Avvio
 
 1. Apri **Mappe offline** e scegli un comune, un’area o una regione. Milano e Monza e Brianza appartengono all’area **MI**.
@@ -13,11 +15,11 @@ App Android nativa per consultare la cartografia catastale italiana, a partire d
 
 ## Archivio, foto e relazioni
 
-Da una scheda catastale puoi salvare il mappale nell’archivio oppure aggiungerlo a un sopralluogo. L’archivio conserva una copia locale delle geometrie e della versione cartografica associata, così resta consultabile dopo la rimozione delle mappe.
+Da una scheda catastale puoi salvare il mappale nell’archivio oppure aggiungerlo a un sopralluogo. Prima di salvare, controlla il punto dell’operatore, l’età e la qualità della lettura GPS. Puoi acquisire per altri 20 secondi o confermare il salvataggio manuale. L’archivio conserva una copia locale delle geometrie e della versione cartografica associata, così resta consultabile dopo la rimozione delle mappe.
 
 **Salva mappale con foto** mostra il riferimento prima di aprire la fotocamera e chiede conferma esplicita se il GPS mostra incertezza. Il riferimento del rilievo rimane bloccato durante lo scatto. La scheda fotografica permette di condividere separatamente l’originale e la copia con i dati impressi.
 
-Il PDF A4 si genera senza Internet da un mappale o da un sopralluogo. Puoi scegliere intestazione, logo e sezioni da includere. Una relazione usa l’estratto vettoriale catastale, la posizione registrata, la scala, l’orientamento e le note disponibili. [Changelog](CHANGELOG.md) · [Firma e pubblicazione](docs/firma-release.md)
+Il PDF A4 si genera senza Internet da un mappale o da un sopralluogo. Configura i valori predefiniti in **Impostazioni → Report PDF**, quindi personalizza ogni relazione quando la esporti. Una relazione usa l’estratto vettoriale catastale, la posizione registrata, la scala, l’orientamento e le note disponibili. [Changelog](CHANGELOG.md) · [Verifiche della 0.2.2](docs/verifica-v0.2.2.md) · [Firma e pubblicazione](docs/firma-release.md)
 
 ## Compilazione
 

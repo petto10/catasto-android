@@ -348,7 +348,7 @@ private fun LocationStatus.dotColor(): Color = when (certainty) {
     null -> Color(0xFF438CDC)
 }
 
-private fun GpsSignal.description(): String = when (this) {
+internal fun GpsSignal.description(): String = when (this) {
     GpsSignal.SEARCHING -> "Ricerca del segnale GPS…"
     GpsSignal.GOOD -> "Qualità GPS buona"
     GpsSignal.LIMITED -> "Qualità GPS limitata"

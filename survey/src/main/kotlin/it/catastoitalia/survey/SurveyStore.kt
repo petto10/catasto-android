@@ -116,6 +116,23 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
         fix: SurveyFix? = null,
         entryId: String? = null,
         inspectionId: String? = null,
+    ): PendingCapture = prepareCapture(parcel, origin, fix, entryId, inspectionId, reuseEntry = true)
+
+    /** A new survey records its own fix even when this cadastral feature was already archived. */
+    suspend fun prepareNewCapture(
+        parcel: SurveyParcel,
+        origin: SurveyOrigin,
+        fix: SurveyFix?,
+        inspectionId: String?,
+    ): PendingCapture = prepareCapture(parcel, origin, fix, null, inspectionId, reuseEntry = false)
+
+    private suspend fun prepareCapture(
+        parcel: SurveyParcel?,
+        origin: SurveyOrigin,
+        fix: SurveyFix?,
+        entryId: String?,
+        inspectionId: String?,
+        reuseEntry: Boolean,
     ): PendingCapture {
         val id = newId()
         val (capture, _) = storage.mutate(archiveChanged = false) {
@@ -128,7 +145,7 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
             val frozen = stored ?: parcel
             require(frozen != null || inspectionId != null) { "Seleziona una particella o un sopralluogo per la foto." }
             validateSelection(frozen, origin, fix)
-            val linkedEntry = entryId ?: frozen?.let { findEntry(it, inspectionId) }
+            val linkedEntry = entryId ?: frozen?.takeIf { reuseEntry }?.let { findEntry(it, inspectionId) }
             val capture = PendingCapture(id, originalPath(id), stampedPath(id), frozen, origin, fix,
                 linkedEntry, inspectionId, System.currentTimeMillis())
             val directory = storage.mediaDirectory(id)
@@ -171,7 +188,7 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
             verifyPhoto(original)
             verifyPhoto(stamped)
             val entryId = capture.entryId ?: capture.parcel?.let { parcel ->
-                findEntry(parcel, capture.inspectionId) ?: newId().also { id ->
+                newId().also { id ->
                     insertEntry(id, parcel, capture.origin, capture.selectionFix, title = "", notes = "", createdAtMillis = capturedAtMillis)
                 }
             }

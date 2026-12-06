@@ -56,7 +56,8 @@ grep -Eq '^OK \([1-9][0-9]* tests?\)' "$report/app-instrumentation.txt" || app_s
 
 collect_capture() {
     local name="$1" capture="$report/$1.png"
-    if ! adb exec-out run-as it.catastoitalia.app cat "files/evidence/$name.png" > "$capture" || ! test -s "$capture"; then
+    if ! adb exec-out run-as it.catastoitalia.app cat "files/evidence/$name.png" > "$capture" ||
+        [[ "$(od -An -tx1 -N8 "$capture" | tr -d ' \n')" != 89504e470d0a1a0a ]]; then
         rm -f "$capture"
         app_status=1
     fi
@@ -73,8 +74,15 @@ if [[ "${CATASTO_RUN_LIVE_RELEASE:-true}" == true ]]; then
 fi
 
 if [[ "${CATASTO_TEST_SURVEY:-true}" == true ]]; then
-    for name in sopralluogo-conferma-foto sopralluogo-opzioni-pdf sopralluogo-bizzarone; do
+    for name in sopralluogo-conferma-foto sopralluogo-opzioni-pdf sopralluogo-verifica-gps sopralluogo-bizzarone; do
         collect_capture "$name"
+    done
+    for name in relazione-rilievo-gps relazione-rilievo-manuale; do
+        if ! adb exec-out run-as it.catastoitalia.app cat "files/evidence/$name.pdf" > "$report/$name.pdf" ||
+            [[ "$(head -c 5 "$report/$name.pdf")" != '%PDF-' ]]; then
+            rm -f "$report/$name.pdf"
+            app_status=1
+        fi
     done
 fi
 

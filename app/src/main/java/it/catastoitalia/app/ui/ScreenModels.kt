@@ -86,6 +86,8 @@ data class LocationStatus(
     val suggestion: DownloadItem? = null,
     val nearBoundary: Boolean = false,
     val signal: GpsSignal? = null,
+    val surveyObservation: SurveyGpsObservation? = null,
+    val resampleAccuracyMetres: Double? = null,
 )
 
 data class MeasurementReading(
@@ -146,6 +148,7 @@ data class ScreenActions(
     val onStopLocation: () -> Unit = {},
     val onNorth: () -> Unit = {},
     val onResample: () -> Unit = {},
+    val onSampleSurveyGps: () -> Unit = {},
     val onMeasure: (MeasureMode) -> Unit = {},
     val onUndoMeasure: () -> Unit = {},
     val onClearMeasure: () -> Unit = {},

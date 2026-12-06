@@ -29,6 +29,7 @@ internal fun SavedParcelDetail(
     actions: SurveyActions,
     onBack: () -> Unit,
     onReport: () -> Unit,
+    readOnly: Boolean = false,
 ) {
     var edit by rememberSaveable(item.id) { mutableStateOf(false) }
     var delete by rememberSaveable(item.id) { mutableStateOf(false) }
@@ -44,22 +45,24 @@ internal fun SavedParcelDetail(
                     Text("Annotazioni", style = MaterialTheme.typography.titleSmall)
                     Text(item.notes)
                 }
-                TextButton(onClick = { edit = true }, modifier = Modifier.testTag("record-edit")) {
-                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Modifica titolo e annotazioni")
+                if (!readOnly) {
+                    TextButton(onClick = { edit = true }, modifier = Modifier.testTag("record-edit")) {
+                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Modifica titolo e annotazioni")
+                    }
                 }
             }
         }
         item {
             Panel {
                 RecordTools(
-                    onPhoto = {
-                        actions.onPrepareCapture(CaptureStart(
+                    onPhoto = if (readOnly) null else {
+                        { actions.onPrepareCapture(CaptureStart(
                             parcel = item.reference.parcel,
                             origin = item.reference.origin,
                             savedParcelId = item.id,
-                        ))
+                        )) }
                     },
                     onReport = onReport,
                 )
@@ -75,22 +78,23 @@ internal fun SavedParcelDetail(
                 onDelete = { actions.onDeletePhoto("", photo.id) },
                 onShare = { actions.onSharePhoto("", photo.id) },
                 onShareOriginal = { actions.onShareOriginalPhoto(photo.id) },
+                readOnly = readOnly,
             )
         }
-        item {
+        if (!readOnly) item {
             TextButton(onClick = { delete = true }) {
                 Text("Elimina mappale dall’archivio", color = MaterialTheme.colorScheme.error)
             }
         }
     }
 
-    if (edit) {
+    if (edit && !readOnly) {
         SavedParcelEditor(item, onDismiss = { edit = false }) { title, notes ->
             actions.onEditSavedParcel(item.id, title, notes)
             edit = false
         }
     }
-    if (delete) {
+    if (delete && !readOnly) {
         DeleteConfirmation(
             title = "Eliminare il mappale salvato?",
             description = "Il mappale, le annotazioni e le foto associate saranno rimossi dall’archivio.",
@@ -129,6 +133,7 @@ internal fun InspectionDetail(
     onEdit: () -> Unit,
     onAddParcel: () -> Unit,
     onReport: (ReportTarget) -> Unit,
+    readOnly: Boolean = false,
 ) {
     var delete by rememberSaveable(inspection.id) { mutableStateOf(false) }
     var pendingRemove by remember { mutableStateOf<InspectionParcelInfo?>(null) }
@@ -143,17 +148,19 @@ internal fun InspectionDetail(
                     Text("Annotazioni", style = MaterialTheme.typography.titleSmall)
                     Text(details.notes)
                 }
-                TextButton(onClick = onEdit, modifier = Modifier.testTag("inspection-edit")) {
-                    Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Modifica sopralluogo")
+                if (!readOnly) {
+                    TextButton(onClick = onEdit, modifier = Modifier.testTag("inspection-edit")) {
+                        Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Modifica sopralluogo")
+                    }
                 }
             }
         }
         item {
             Panel {
                 RecordTools(
-                    onPhoto = if (inspection.parcels.isEmpty()) null else {
+                    onPhoto = if (readOnly || inspection.parcels.isEmpty()) null else {
                         { actions.onPrepareCapture(CaptureStart(inspectionId = inspection.id)) }
                     },
                     onReport = { onReport(ReportTarget.Inspection(inspection.id)) },
@@ -163,31 +170,37 @@ internal fun InspectionDetail(
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Mappali · ${inspection.parcels.size}", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                FilledTonalButton(onClick = onAddParcel, modifier = Modifier.testTag("inspection-add-parcel")) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(19.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Aggiungi")
+                if (!readOnly) {
+                    FilledTonalButton(onClick = onAddParcel, modifier = Modifier.testTag("inspection-add-parcel")) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(19.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Aggiungi")
+                    }
                 }
             }
         }
-        if (inspection.parcels.isEmpty()) {
+        if (inspection.parcels.isEmpty() && !readOnly) {
             item { Text("Seleziona un mappale dalla mappa o dalla ricerca.", style = MaterialTheme.typography.bodyMedium) }
         }
         items(inspection.parcels, key = { it.id }) { entry ->
             Panel {
                 ReferenceDetails(entry.reference)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        actions.onPrepareCapture(CaptureStart(
-                            parcel = entry.reference.parcel,
-                            origin = entry.reference.origin,
-                            inspectionId = inspection.id,
-                            inspectionParcelId = entry.id,
-                        ))
-                    }) { Text("Aggiungi foto") }
+                    if (!readOnly) {
+                        TextButton(onClick = {
+                            actions.onPrepareCapture(CaptureStart(
+                                parcel = entry.reference.parcel,
+                                origin = entry.reference.origin,
+                                inspectionId = inspection.id,
+                                inspectionParcelId = entry.id,
+                            ))
+                        }) { Text("Aggiungi foto") }
+                    }
                     TextButton(onClick = { onReport(ReportTarget.InspectionParcel(inspection.id, entry.id)) }) { Text("PDF mappale") }
-                    Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { pendingRemove = entry }) { Icon(Icons.Outlined.LinkOff, "Rimuovi mappale dal sopralluogo") }
+                    if (!readOnly) {
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = { pendingRemove = entry }) { Icon(Icons.Outlined.LinkOff, "Rimuovi mappale dal sopralluogo") }
+                    }
                 }
             }
         }
@@ -201,17 +214,18 @@ internal fun InspectionDetail(
                     onDelete = { actions.onDeletePhoto(inspection.id, photo.id) },
                     onShare = { actions.onSharePhoto(inspection.id, photo.id) },
                     onShareOriginal = { actions.onShareOriginalPhoto(photo.id) },
+                    readOnly = readOnly,
                 )
             }
         }
-        item {
+        if (!readOnly) item {
             TextButton(onClick = { delete = true }) {
                 Text("Elimina sopralluogo", color = MaterialTheme.colorScheme.error)
             }
         }
     }
 
-    if (delete) {
+    if (delete && !readOnly) {
         DeleteConfirmation(
             title = "Eliminare il sopralluogo?",
             description = "La scheda, le annotazioni e le foto del sopralluogo verranno rimosse.",
@@ -223,7 +237,7 @@ internal fun InspectionDetail(
             },
         )
     }
-    pendingRemove?.let { entry ->
+    pendingRemove?.takeUnless { readOnly }?.let { entry ->
         DeleteConfirmation(
             title = "Rimuovere il mappale dal sopralluogo?",
             description = "Il riferimento catastale rimarrà nelle fotografie già scattate.",
@@ -262,6 +276,7 @@ private fun SurveyPhotoCard(
     onDelete: () -> Unit,
     onShare: () -> Unit,
     onShareOriginal: () -> Unit,
+    readOnly: Boolean = false,
 ) {
     var expanded by rememberSaveable(photo.id) { mutableStateOf(false) }
     var edit by rememberSaveable(photo.id) { mutableStateOf(false) }
@@ -283,9 +298,9 @@ private fun SurveyPhotoCard(
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            IconButton(onClick = { edit = true }) { Icon(Icons.Outlined.Edit, "Modifica annotazioni della foto") }
+            if (!readOnly) IconButton(onClick = { edit = true }) { Icon(Icons.Outlined.Edit, "Modifica annotazioni della foto") }
             IconButton(onClick = onShare) { Icon(Icons.Outlined.Share, "Condividi foto") }
-            IconButton(onClick = { delete = true }) { Icon(Icons.Outlined.DeleteOutline, "Elimina foto") }
+            if (!readOnly) IconButton(onClick = { delete = true }) { Icon(Icons.Outlined.DeleteOutline, "Elimina foto") }
         }
     }
 
@@ -316,7 +331,7 @@ private fun SurveyPhotoCard(
             confirmButton = { TextButton(onClick = { expanded = false }) { Text("Chiudi") } },
         )
     }
-    if (edit) {
+    if (edit && !readOnly) {
         var notes by rememberSaveable(photo.id) { mutableStateOf(photo.notes) }
         AlertDialog(
             onDismissRequest = { edit = false },
@@ -339,7 +354,7 @@ private fun SurveyPhotoCard(
             dismissButton = { TextButton(onClick = { edit = false }) { Text("Annulla") } },
         )
     }
-    if (delete) {
+    if (delete && !readOnly) {
         DeleteConfirmation(
             "Eliminare questa foto?", "Le immagini e le annotazioni della foto verranno rimosse.",
             onDismiss = { delete = false },

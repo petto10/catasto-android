@@ -28,6 +28,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import it.catastoitalia.app.TermsAcceptance
 
 private val SearchSaver = listSaver<SearchQuery, String>(
     save = { listOf(it.municipality, it.section, it.sheet, it.parcel, it.attachment, it.development) },
@@ -415,7 +416,13 @@ private fun DownloadRow(
 }
 
 @Composable
-internal fun SettingsScreen(state: ScreenState, actions: ScreenActions, onRoadDownload: () -> Unit) {
+internal fun SettingsScreen(
+    state: ScreenState,
+    actions: ScreenActions,
+    acceptance: TermsAcceptance? = null,
+    readOnly: Boolean = false,
+    onRoadDownload: () -> Unit,
+) {
     val map = state.mapPreferences
     val uriHandler = LocalUriHandler.current
     Column(
@@ -425,49 +432,53 @@ internal fun SettingsScreen(state: ScreenState, actions: ScreenActions, onRoadDo
     ) {
         Column(Modifier.widthIn(max = 680.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PageHeader("Impostazioni")
-            Panel {
-                Text("Aspetto", style = MaterialTheme.typography.titleMedium)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(ThemeMode.SYSTEM to "Sistema", ThemeMode.LIGHT to "Chiaro", ThemeMode.DARK to "Scuro").forEach { (mode, label) ->
-                        FilterChip(
-                            selected = state.themeMode == mode,
-                            onClick = { actions.onThemeMode(mode) },
-                            label = { Text(label) },
-                        )
+            if (!readOnly) {
+                Panel {
+                    Text("Aspetto", style = MaterialTheme.typography.titleMedium)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(ThemeMode.SYSTEM to "Sistema", ThemeMode.LIGHT to "Chiaro", ThemeMode.DARK to "Scuro").forEach { (mode, label) ->
+                            FilterChip(
+                                selected = state.themeMode == mode,
+                                onClick = { actions.onThemeMode(mode) },
+                                label = { Text(label) },
+                            )
+                        }
                     }
                 }
-            }
-            Panel {
-                Text("GPS e aggiornamenti", style = MaterialTheme.typography.titleMedium)
-                ToggleRow("Vibrazione al cambio di particella", state.vibrateOnParcelChange, actions.onVibrate)
-                ToggleRow(
-                    "Aggiornamenti automatici sotto Wi-Fi",
-                    state.autoUpdates,
-                    actions.onAutoUpdates,
-                    "Aggiorna i comuni già scaricati.",
-                )
-            }
-            Panel {
-                Text("Mappe di base", style = MaterialTheme.typography.titleMedium)
-                ToggleRow(
-                    "Mappe di base online",
-                    map.onlineBasemaps,
-                    { actions.onMapPreferences(map.copy(onlineBasemaps = it)) },
-                    "Consenti il caricamento delle tessere stradali e delle ortofoto visibili.",
-                )
-                map.offlineRoadMapName?.let { Text("Stradale offline: $it", style = MaterialTheme.typography.bodyMedium) }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onRoadDownload, enabled = state.roadMapDownloadProgress == null, modifier = Modifier.weight(1f)) {
-                        Text("Scarica strade attorno al centro")
+                Panel {
+                    Text("GPS e aggiornamenti", style = MaterialTheme.typography.titleMedium)
+                    ToggleRow("Vibrazione al cambio di particella", state.vibrateOnParcelChange, actions.onVibrate)
+                    ToggleRow(
+                        "Aggiornamenti automatici sotto Wi-Fi",
+                        state.autoUpdates,
+                        actions.onAutoUpdates,
+                        "Aggiorna i comuni già scaricati.",
+                    )
+                }
+                Panel {
+                    Text("Mappe di base", style = MaterialTheme.typography.titleMedium)
+                    ToggleRow(
+                        "Mappe di base online",
+                        map.onlineBasemaps,
+                        { actions.onMapPreferences(map.copy(onlineBasemaps = it)) },
+                        "Consenti il caricamento delle tessere stradali e delle ortofoto visibili.",
+                    )
+                    map.offlineRoadMapName?.let { Text("Stradale offline: $it", style = MaterialTheme.typography.bodyMedium) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onRoadDownload, enabled = state.roadMapDownloadProgress == null, modifier = Modifier.weight(1f)) {
+                            Text("Scarica strade attorno al centro")
+                        }
+                        if (map.offlineRoadMapName != null) {
+                            IconButton(onClick = actions.onRemoveRoadMap) { Icon(Icons.Outlined.DeleteOutline, "Elimina mappa stradale offline") }
+                        }
                     }
-                    if (map.offlineRoadMapName != null) {
-                        IconButton(onClick = actions.onRemoveRoadMap) { Icon(Icons.Outlined.DeleteOutline, "Elimina mappa stradale offline") }
+                    state.roadMapDownloadProgress?.let {
+                        LinearProgressIndicator(progress = { it.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     }
                 }
-                state.roadMapDownloadProgress?.let {
-                    LinearProgressIndicator(progress = { it.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                }
+                ReportDefaultsPanel(state.survey, actions.survey)
             }
+            LegalDocumentsPanel(acceptance)
             DiagnosticsPanel()
             Panel {
                 Text("Privacy e attribuzioni", style = MaterialTheme.typography.titleMedium)

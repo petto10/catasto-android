@@ -6,6 +6,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import it.catastoitalia.app.MainActivity
+import it.catastoitalia.app.acceptTermsForTest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -23,6 +24,7 @@ class MapStyleInvalidationTest {
     fun replacingStyleInvalidatesPreviousStyle() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("staleStyleBaseline") == "true")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        acceptTermsForTest()
         val preferences = context.getSharedPreferences("catasto", Context.MODE_PRIVATE)
         preferences.edit().putBoolean("benvenuto", true).putBoolean("basi_online", false)
             .putString("base", "CADASTRE").commit()

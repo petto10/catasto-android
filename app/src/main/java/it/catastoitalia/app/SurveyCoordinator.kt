@@ -1,8 +1,8 @@
 package it.catastoitalia.app
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.SystemClock
 import androidx.core.content.FileProvider
 import it.catastoitalia.app.ui.CaptureConfirmation
 import it.catastoitalia.app.ui.CapturePrompt
@@ -20,6 +20,7 @@ import it.catastoitalia.app.ui.ReportSection
 import it.catastoitalia.app.ui.ReportTarget
 import it.catastoitalia.app.ui.SavedParcelInfo
 import it.catastoitalia.app.ui.SurveyActions
+import it.catastoitalia.app.ui.SurveySavePurpose
 import it.catastoitalia.app.ui.SurveyState
 import it.catastoitalia.cadastre.Polygon
 import it.catastoitalia.photo.PhotoStamp
@@ -47,8 +48,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
@@ -73,13 +72,18 @@ internal class SurveyCoordinator(
 ) {
     private val storage = SurveyStore(context)
     private val camera = SurveyPhotoStore(context)
-    private val logo = File(context.filesDir, "survey/report-logo")
+    private val reportDefaults = ReportDefaultsStore(context)
     private val output = File(context.cacheDir, "survey-export")
-    private val _state = MutableStateFlow(SurveyState(reportLogoName = "Logo locale".takeIf { logo.isFile }))
+    private val _state = MutableStateFlow(SurveyState(
+        reportDefaults = reportDefaults.read(),
+        reportLogo = reportDefaults.logoInfo(),
+    ))
+    private val reportConsent = ReportConsentController(context, reportDefaults, output, _state)
     val state = _state.asStateFlow()
     private val outbound = Channel<SurveyEvent>(Channel.BUFFERED)
     val events = outbound.receiveAsFlow()
     private var choices: Map<String, CaptureChoice> = emptyMap()
+    private var preparingReference = false
     private var completingPhoto = false
 
     init {
@@ -106,6 +110,7 @@ internal class SurveyCoordinator(
                     }
                 }
         }
+        perform("Lettura delle preferenze del PDF non riuscita.", reportConsent::initialize)
         scope.launch(Dispatchers.IO) {
             output.listFiles().orEmpty().filter {
                 System.currentTimeMillis() - it.lastModified() > 7 * 24 * 60 * 60 * 1000L
@@ -114,11 +119,7 @@ internal class SurveyCoordinator(
     }
 
     val actions = SurveyActions(
-        onArchiveParcel = { parcel, origin -> perform("Salvataggio del mappale non riuscito.") {
-            val value = requireSnapshot(parcel, origin)
-            storage.saveEntry(value.parcel, value.origin, value.fix)
-            message("Mappale salvato nell’archivio.")
-        } },
+        onArchiveParcel = { parcel, origin -> prepareCapture(CaptureStart(parcel, origin), SurveySavePurpose.ARCHIVE) },
         onEditSavedParcel = { id, title, notes -> perform("Modifica del mappale non riuscita.") {
             storage.updateEntry(id, title, notes)
         } },
@@ -127,11 +128,13 @@ internal class SurveyCoordinator(
         onExportSavedParcel = { id, format -> exportSaved(id, format) },
         onSaveInspection = { id, draft -> saveInspection(id, draft) },
         onDeleteInspection = { id -> perform("Eliminazione del sopralluogo non riuscita.") { storage.deleteInspection(id) } },
-        onAddInspectionParcel = { id, parcel, origin -> addInspectionParcel(id, parcel, origin) },
+        onAddInspectionParcel = { id, parcel, origin ->
+            prepareCapture(CaptureStart(parcel, origin, inspectionId = id), SurveySavePurpose.INSPECTION)
+        },
         onRemoveInspectionParcel = { inspectionId, entryId ->
             perform("Rimozione del mappale non riuscita.") { storage.unlinkEntry(inspectionId, entryId) }
         },
-        onPrepareCapture = ::prepareCapture,
+        onPrepareCapture = { prepareCapture(it) },
         onConfirmCapture = ::confirmCapture,
         onCancelCapture = ::cancelCapture,
         onFinalizeInterruptedCapture = ::resumeCapture,
@@ -139,8 +142,18 @@ internal class SurveyCoordinator(
         onDeletePhoto = { _, id -> perform("Eliminazione della fotografia non riuscita.") { storage.deletePhoto(id) } },
         onSharePhoto = { _, id -> sharePhoto(id, original = false) },
         onShareOriginalPhoto = { id -> sharePhoto(id, original = true) },
-        onClearReportLogo = ::clearLogo,
-        onCreateReport = ::createReport,
+        onClearReportLogo = { perform("Rimozione del logo non riuscita.", reportConsent::clearLogo) },
+        onSaveReportDefaults = { defaults -> perform("Salvataggio delle preferenze del PDF non riuscito.") {
+            reportConsent.saveDefaults(defaults)
+        } },
+        onAuthorizeReportDefaults = { perform("Registrazione della dichiarazione non riuscita.", reportConsent::authorizeDefaults) },
+        onCreateReport = ::requestReport,
+        onConfirmReportConsent = { token, rights, responsibility -> perform("Operazione relativa al PDF non riuscita.") {
+            reportConsent.confirm(token, rights, responsibility)
+        } },
+        onDismissReportConsent = { token -> perform("Chiusura della dichiarazione non riuscita.") {
+            reportConsent.dismiss(token)
+        } },
     )
 
     private fun saveInspection(id: String?, draft: InspectionDraft) = perform("Salvataggio del sopralluogo non riuscito.") {
@@ -149,77 +162,98 @@ internal class SurveyCoordinator(
         else storage.updateInspection(id, draft.title, draft.description, date, draft.notes)
     }
 
-    private fun addInspectionParcel(id: String, info: ParcelInfo, origin: ParcelOrigin) =
-        perform("Impossibile aggiungere il mappale al sopralluogo.") {
-            val value = requireSnapshot(info, origin)
-            val linked = storage.archive.value.inspections.firstOrNull { it.id == id }?.entries.orEmpty()
-            val identity = value.parcel.display().id
-            if (linked.any { it.parcel.display().id == identity }) {
-                message("Il mappale è già nel sopralluogo.")
+    private fun prepareCapture(start: CaptureStart, purpose: SurveySavePurpose = SurveySavePurpose.PHOTO) = perform("Impossibile preparare il riferimento catastale.") {
+        if (preparingReference || _state.value.capturePrompt != null) return@perform
+        preparingReference = true
+        try {
+            if (_state.value.captureInProgress || storage.pendingCapture() != null) {
+                message("Completa o annulla la fotografia già avviata.")
                 return@perform
             }
-            val saved = storage.archive.value.entries.firstOrNull { it.parcel.display().id == identity }
-            if (saved != null) storage.linkEntry(id, saved.id)
-            else storage.saveEntry(value.parcel, value.origin, value.fix, inspectionId = id)
-            message("Mappale aggiunto al sopralluogo.")
+            prepareChoices(start, purpose)
+        } finally {
+            preparingReference = false
         }
+    }
 
-    private fun prepareCapture(start: CaptureStart) = perform("Impossibile preparare il riferimento catastale.") {
-        if (_state.value.captureInProgress || storage.pendingCapture() != null) {
-            message("Completa o annulla la fotografia già avviata.")
-            return@perform
-        }
+    private suspend fun prepareChoices(start: CaptureStart, purpose: SurveySavePurpose) {
         val archive = storage.archive.value
         val inspection = archive.inspections.firstOrNull { it.id == start.inspectionId }
         val entry = archive.entries.firstOrNull { it.id == (start.savedParcelId ?: start.inspectionParcelId) }
+        if (purpose == SurveySavePurpose.INSPECTION && inspection?.entries.orEmpty().any { it.parcel.display().id == start.parcel?.id }) {
+            message("Il mappale è già nel sopralluogo.")
+            return
+        }
         val options = buildList {
             if (entry != null) {
                 val reference = entry.snapshot()
-                add(CaptureChoice(reference, entry.id, reference.fix?.assessment?.let { it != "RELIABLE" } == true))
+                add(CaptureChoice(reference, entry.id, reference.fix?.assessment != "RELIABLE", usesLiveGps = false))
             } else if (start.parcel != null) {
-                snapshot(start.parcel, start.origin)?.let { add(CaptureChoice(it, null, needsConfirmation(it))) }
+                snapshot(start.parcel, start.origin)?.let {
+                    add(CaptureChoice(it, null, start.origin == ParcelOrigin.GPS && needsConfirmation(it), usesLiveGps = true))
+                }
             } else if (inspection != null && inspection.entries.isNotEmpty()) {
                 inspection.entries.forEach {
                     val reference = it.snapshot()
-                    add(CaptureChoice(reference, it.id, reference.fix?.assessment?.let { it != "RELIABLE" } == true))
+                    add(CaptureChoice(reference, it.id, reference.fix?.assessment != "RELIABLE", usesLiveGps = false))
                 }
             } else {
                 for (candidate in currentCandidates()) {
-                    snapshot(candidate, ParcelOrigin.MANUAL)?.let { add(CaptureChoice(it, null, true)) }
+                    snapshot(candidate, ParcelOrigin.MANUAL)?.let { add(CaptureChoice(it, null, true, usesLiveGps = true)) }
                 }
             }
         }
         if (options.isEmpty()) {
-            message("Seleziona un mappale sulla mappa o aggiungilo al sopralluogo prima di scattare.")
-            return@perform
+            message("Seleziona un mappale sulla mappa o dalla ricerca.")
+            return
         }
         choices = options.associateBy { it.entryId ?: it.reference.parcel.display().id }
         val references = choices.map { (id, value) ->
-            CaptureReferenceOption(id, value.reference.display(), value.requiresConfirmation)
+            CaptureReferenceOption(id, value.reference.display(), value.requiresConfirmation, value.usesLiveGps)
         }
         _state.update {
             it.copy(capturePrompt = CapturePrompt(
                 UUID.randomUUID().toString(), references, references.singleOrNull()?.id, start.inspectionId, start.savedParcelId,
+                purpose,
             ))
         }
     }
 
-    private fun confirmCapture(confirmation: CaptureConfirmation) = perform("Impossibile avviare la fotocamera.") {
+    private fun confirmCapture(confirmation: CaptureConfirmation) = perform("Salvataggio del riferimento non riuscito.") {
         val prompt = _state.value.capturePrompt ?: return@perform
         if (prompt.token != confirmation.token || _state.value.captureInProgress) return@perform
         val choice = choices[confirmation.referenceId] ?: return@perform
         if (choice.requiresConfirmation && !confirmation.acknowledgeUncertainty) return@perform
-        _state.update { it.copy(capturePrompt = null, captureInProgress = true) }
+        val reference = if (choice.usesLiveGps) {
+            val observation = confirmation.observation
+            val cadastralId = choice.reference.parcel.display().id
+            val fix = if (confirmation.withoutGps) {
+                if (!confirmation.acknowledgeUncertainty) return@perform
+                null
+            } else {
+                if (observation?.requiresAcknowledgement(cadastralId) == true && !confirmation.acknowledgeUncertainty) return@perform
+                observation?.freezeFor(cadastralId, SystemClock.elapsedRealtime()) ?: run {
+                    message("Rilevazione non più recente. Acquisisci di nuovo la posizione o conferma il salvataggio senza GPS.")
+                    return@perform
+                }
+            }
+            choice.reference.withLiveFix(fix, System.currentTimeMillis())
+        } else choice.reference
+        _state.update { it.copy(capturePrompt = null, captureInProgress = prompt.purpose == SurveySavePurpose.PHOTO) }
         choices = emptyMap()
+        if (prompt.purpose != SurveySavePurpose.PHOTO) {
+            val inspectionId = if (prompt.purpose == SurveySavePurpose.INSPECTION) requireNotNull(prompt.inspectionId) else null
+            storage.saveEntry(reference.parcel, reference.origin, reference.fix, inspectionId = inspectionId)
+            message(if (inspectionId == null) "Mappale salvato nell’archivio." else "Mappale aggiunto al sopralluogo.")
+            return@perform
+        }
         try {
             val newTitle = confirmation.newInspectionTitle?.trim()?.takeIf(String::isNotEmpty)
             val inspectionId = prompt.inspectionId ?: confirmation.inspectionId ?: newTitle?.let {
                 storage.saveInspection(it, "", System.currentTimeMillis(), "").id
             }
-            val reference = choice.reference
-            val pending = storage.prepareCapture(
-                reference.parcel, reference.origin, reference.fix, choice.entryId, inspectionId,
-            )
+            val pending = if (choice.usesLiveGps) storage.prepareNewCapture(reference.parcel, reference.origin, reference.fix, inspectionId)
+            else storage.prepareCapture(reference.parcel, reference.origin, reference.fix, choice.entryId, inspectionId)
             val uri = camera.cameraUri(storage.fileForOriginal(pending))
             outbound.send(SurveyEvent.OpenCamera(uri))
         } catch (error: Exception) {
@@ -317,41 +351,14 @@ internal class SurveyCoordinator(
     }
 
     fun importLogo(uri: Uri) = perform("Immagine non valida oppure troppo grande (massimo 8 MB).") {
-        withContext(Dispatchers.IO) {
-            val parent = requireNotNull(logo.parentFile).apply { mkdirs() }
-            val staged = File.createTempFile("logo-", ".tmp", parent)
-            try {
-                requireNotNull(context.contentResolver.openInputStream(uri)).use { source ->
-                    staged.outputStream().use { destination ->
-                        val buffer = ByteArray(32 * 1024)
-                        var size = 0L
-                        while (true) {
-                            val count = source.read(buffer)
-                            if (count < 0) break
-                            size += count
-                            require(size <= 8_000_000L)
-                            destination.write(buffer, 0, count)
-                        }
-                    }
-                }
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(staged.absolutePath, bounds)
-                require(bounds.outWidth > 0 && bounds.outHeight > 0)
-                Files.move(staged.toPath(), logo.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } finally {
-                staged.delete()
-            }
-        }
-        _state.update { it.copy(reportLogoName = "Logo locale") }
+        reportConsent.importLogo(uri)
     }
 
-    private fun clearLogo() = perform("Rimozione del logo non riuscita.") {
-        withContext(Dispatchers.IO) { check(!logo.isFile || logo.delete()) }
-        _state.update { it.copy(reportLogoName = null) }
+    private fun requestReport(target: ReportTarget, options: ReportOptions) = perform("Preparazione del PDF non riuscita.") {
+        reportConsent.requestPdf(options) { logoFile -> createApprovedReport(target, options, logoFile) }
     }
 
-    private fun createReport(target: ReportTarget, options: ReportOptions) = perform("Generazione del PDF non riuscita.") {
-        if (_state.value.reportInProgress) return@perform
+    private suspend fun createApprovedReport(target: ReportTarget, options: ReportOptions, logoFile: File?) {
         _state.update { it.copy(reportInProgress = true) }
         try {
             val archive = storage.archive.value
@@ -391,9 +398,10 @@ internal class SurveyCoordinator(
                 PdfReport.generate(stream, ReportConfig(
                     title = options.title,
                     studio = options.studio,
+                    office = options.office,
                     professional = options.surveyor,
                     header = options.header,
-                    logo = logo.takeIf(File::isFile)?.let { file -> ReportImage { file.inputStream() } },
+                    logo = logoFile?.let { file -> ReportImage { file.inputStream() } },
                     sections = ReportSections(
                         cartography = ReportSection.CARTOGRAPHY in sections,
                         coordinates = ReportSection.COORDINATES in sections,
@@ -470,7 +478,12 @@ internal class SurveyCoordinator(
         }
     }
 
-    private data class CaptureChoice(val reference: SurveyReference, val entryId: String?, val requiresConfirmation: Boolean)
+    private data class CaptureChoice(
+        val reference: SurveyReference,
+        val entryId: String?,
+        val requiresConfirmation: Boolean,
+        val usesLiveGps: Boolean,
+    )
 }
 
 private fun String.filePart(): String = replace(Regex("[^A-Za-z0-9._-]"), "_").take(72).ifBlank { "relazione" }

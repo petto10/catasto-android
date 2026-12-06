@@ -1,7 +1,6 @@
 package it.catastoitalia.report
 
 import it.catastoitalia.cadastre.Coordinate
-import it.catastoitalia.cadastre.GpsFix
 import it.catastoitalia.cadastre.Parcel
 import it.catastoitalia.cadastre.Polygon
 import java.io.InputStream
@@ -14,6 +13,7 @@ data class ReportConfig(
     val header: String = "",
     val logo: ReportImage? = null,
     val sections: ReportSections = ReportSections(),
+    val office: String = "",
 )
 
 data class ReportSections(
@@ -66,11 +66,16 @@ data class ReportImage(
 )
 
 data class ReportGps(
-    val fix: GpsFix,
+    val coordinate: Coordinate,
+    val accuracyMeters: Double? = null,
     val assessment: String? = null,
     val boundaryDistanceMeters: Double? = null,
     val capturedAt: Instant? = null,
-)
+) {
+    init {
+        require(accuracyMeters == null || (accuracyMeters.isFinite() && accuracyMeters > 0))
+    }
+}
 
 data class ReportMeasurement(
     val title: String,
