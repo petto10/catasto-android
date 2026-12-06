@@ -56,7 +56,8 @@ grep -Eq '^OK \([1-9][0-9]* tests?\)' "$report/app-instrumentation.txt" || app_s
 
 collect_capture() {
     local name="$1" capture="$report/$1.png"
-    if ! adb exec-out run-as it.catastoitalia.app cat "files/evidence/$name.png" > "$capture" || ! test -s "$capture"; then
+    if ! adb exec-out run-as it.catastoitalia.app cat "files/evidence/$name.png" > "$capture" ||
+        [[ "$(od -An -tx1 -N8 "$capture" | tr -d ' \n')" != 89504e470d0a1a0a ]]; then
         rm -f "$capture"
         app_status=1
     fi

@@ -2,7 +2,6 @@ package it.catastoitalia.app.release
 
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
-import androidx.annotation.RequiresApi
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -27,7 +26,6 @@ import java.time.Instant
 
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 35)
-@RequiresApi(35)
 class SurveyGpsReportTest {
     @Test
     fun rendersArchivedOperatorPositionWithAndWithoutEstimatedAccuracy() = runBlocking {
@@ -62,13 +60,13 @@ class SurveyGpsReportTest {
                 "Precisione stimata ± 8,4 m", "Distanza stimata dal confine 2,7 m", "Vicinanza al confine", "14:42",
             )
             assertIncludes(texts[1], "45,800666", "8,900444", "Precisione stimata non disponibile", "14:42", "Punto GPS")
-            assertFalse(texts[1].contains("non ha un rilevamento GPS associato"))
+            assertFalse(texts[1].containsPdfText("non ha un rilevamento GPS associato"))
             assertIncludes(texts[2], "non ha un rilevamento GPS associato", "45,800500", "8,900500")
-            assertFalse(texts[2].contains("Posizione dell’operatore"))
+            assertFalse(texts[2].containsPdfText("Posizione dell’operatore"))
             for (text in texts) {
                 assertIncludes(text, "Agenzia delle Entrate", "CC BY 4.0")
-                assertFalse(text.contains("non sostituiscono un rilievo professionale"))
-                assertFalse(text.contains("Dichiarazione di responsabilità"))
+                assertFalse(text.containsPdfText("non sostituiscono un rilievo professionale"))
+                assertFalse(text.containsPdfText("Dichiarazione di responsabilità"))
             }
         } finally {
             entries.forEach { store.deleteEntry(it.id) }
@@ -76,8 +74,11 @@ class SurveyGpsReportTest {
     }
 
     private fun assertIncludes(text: String, vararg expected: String) {
-        expected.forEach { value -> assertTrue("Testo atteso nel PDF: $value\nTesto estratto: $text", value in text) }
+        expected.forEach { value -> assertTrue("Testo atteso nel PDF: $value\nTesto estratto: $text", text.containsPdfText(value)) }
     }
+
+    // PdfRenderer can omit a space between two adjacent text runs.
+    private fun String.containsPdfText(value: String) = filterNot(Char::isWhitespace).contains(value.filterNot(Char::isWhitespace))
 
     private fun readPdfText(file: File): String {
         val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)

@@ -62,7 +62,7 @@ class TermsGateTest {
 
                 compose.onNodeWithTag("terms-export").performClick()
                 compose.onNodeWithTag("tab-map").assertDoesNotExist()
-                compose.onNodeWithTag("archive-search").performTextInput(title)
+                compose.onNodeWithTag("archive-search").performTextInput("prova condizioni")
                 compose.onNodeWithText(title).performClick()
                 compose.onNodeWithTag("record-edit").assertDoesNotExist()
                 compose.onNodeWithText("Esporta geometria").performScrollTo().performClick()

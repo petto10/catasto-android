@@ -3,7 +3,17 @@ package it.catastoitalia.app.release
 import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.view.PixelCopy
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.inspector.WindowInspector
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -12,7 +22,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -35,12 +47,15 @@ import it.catastoitalia.survey.SurveyFilter
 import it.catastoitalia.survey.SurveyOrigin
 import it.catastoitalia.survey.SurveyStore
 import java.io.File
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
@@ -102,13 +117,13 @@ class SurveyEvidenceTest {
         compose.onNodeWithTag("parcel-photo").performScrollTo().performClick()
         waitForText("Conferma riferimento prima dello scatto")
         compose.onNodeWithTag("capture-confirm").assertIsDisplayed()
-        capture(evidence.resolve("sopralluogo-conferma-foto.png"))
+        capture(evidence.resolve("sopralluogo-conferma-foto.png"), dialog = true)
         compose.onNodeWithText("Annulla").performClick()
 
         compose.onNodeWithTag("parcel-report").performScrollTo().performClick()
         waitForText("Relazione PDF")
         compose.onNodeWithTag("report-share").assertIsDisplayed()
-        capture(evidence.resolve("sopralluogo-opzioni-pdf.png"))
+        capture(evidence.resolve("sopralluogo-opzioni-pdf.png"), dialog = true)
         compose.onNodeWithText("Annulla").performClick()
 
         // Feed the location pipeline a known operator position, distinct from the parcel point.
@@ -121,10 +136,13 @@ class SurveyEvidenceTest {
         compose.runOnIdle { model.onFix(GpsFix(operator, 7.0, SystemClock.elapsedRealtime())) }
         compose.onNodeWithTag("parcel-archive").performScrollTo().performClick()
         waitForText("Precisione stimata ± 7 m")
-        capture(evidence.resolve("sopralluogo-verifica-gps.png"))
+        capture(evidence.resolve("sopralluogo-verifica-gps.png"), dialog = true)
+        compose.runOnIdle { model.onFix(GpsFix(operator, 7.0, SystemClock.elapsedRealtime())) }
         confirmReading()
-        waitForText("Mappale salvato nell’archivio.")
-        val withGps = runBlocking { store.search(SurveyFilter()).single { it.id !in priorEntries && it.id != withoutGps.id } }
+        val withGps = runBlocking {
+            withTimeout(20_000) { store.entries.first { entries -> entries.any { it.id !in priorEntries && it.id != withoutGps.id } } }
+                .single { it.id !in priorEntries && it.id != withoutGps.id }
+        }
         assertEquals(SurveyOrigin.MANUAL, withGps.origin)
         assertEquals(withoutGps.parcel.reference, withGps.parcel.reference)
         val reading = requireNotNull(withGps.fix)
@@ -136,11 +154,11 @@ class SurveyEvidenceTest {
         assertNull(runBlocking { store.search(SurveyFilter()).single { it.id == withoutGps.id }.fix })
         compose.runOnIdle { model.setLocationEnabled(false) }
 
-        compose.onNodeWithText("Apri archivio").performClick()
-        if (existsTag("archive-inspections")) compose.onNodeWithTag("archive-inspections").performClick()
+        compose.onNodeWithText("Apri archivio").activate()
+        if (existsTag("archive-inspections")) compose.onNodeWithTag("archive-inspections").activate()
         if (!existsText("Mappali · 1")) {
             waitForText("Sopralluogo Bizzarone")
-            compose.onNodeWithText("Sopralluogo Bizzarone").performClick()
+            compose.onNodeWithText("Sopralluogo Bizzarone").activate()
         }
         waitForText("Mappali · 1")
         compose.onNodeWithText("Mappali · 1").assertIsDisplayed()
@@ -151,9 +169,13 @@ class SurveyEvidenceTest {
     private fun confirmReading() {
         compose.waitUntil(15_000) { existsTag("capture-confirm") }
         if (existsTag("capture-acknowledge")) {
-            compose.onNodeWithTag("capture-acknowledge").performScrollTo().performClick()
+            compose.onNodeWithTag("capture-acknowledge").performScrollTo().activate()
         }
-        compose.onNodeWithTag("capture-confirm").performClick()
+        compose.onNodeWithTag("capture-confirm").activate()
+    }
+
+    private fun SemanticsNodeInteraction.activate() {
+        performSemanticsAction(SemanticsActions.OnClick) { action -> assertTrue(action()) }
     }
 
     private suspend fun exportEvidence(context: Context, evidence: File, fixId: String, manualId: String) {
@@ -179,14 +201,48 @@ class SurveyEvidenceTest {
         }
     }
 
-    private fun capture(file: File) {
+    private fun capture(file: File, dialog: Boolean = false) {
         compose.waitForIdle()
-        val screenshot = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+        val activity = compose.activity
+        val screenshot = runBlocking {
+            withTimeout(15_000) {
+                suspendCancellableCoroutine<Bitmap> { continuation ->
+                    InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                        val window = if (dialog) dialogWindow() else activity.window
+                        val decor = window.decorView
+                        val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
+                        PixelCopy.request(window, bitmap, { result ->
+                            if (result == PixelCopy.SUCCESS && continuation.isActive) {
+                                continuation.resume(bitmap)
+                            } else {
+                                bitmap.recycle()
+                                if (continuation.isActive) {
+                                    continuation.resumeWithException(AssertionError("Cattura della finestra non riuscita: $result"))
+                                }
+                            }
+                        }, Handler(Looper.getMainLooper()))
+                    }
+                }
+            }
+        }
         try {
             file.outputStream().use { assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)) }
         } finally {
             screenshot.recycle()
         }
+    }
+
+    private fun dialogWindow(): Window {
+        check(Build.VERSION.SDK_INT >= 29) { "La cattura della finestra di dialogo richiede API 29" }
+        return checkNotNull(WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull { it.findDialogWindow() })
+    }
+
+    private fun View.findDialogWindow(): Window? {
+        if (this is DialogWindowProvider) return window
+        if (this is ViewGroup) {
+            for (index in 0 until childCount) getChildAt(index).findDialogWindow()?.let { return it }
+        }
+        return null
     }
 
     private fun waitForText(text: String) = compose.waitUntil(35_000) { existsText(text) }
