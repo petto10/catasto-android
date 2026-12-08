@@ -74,7 +74,7 @@ if [[ "${CATASTO_RUN_LIVE_RELEASE:-true}" == true ]]; then
 fi
 
 if [[ "${CATASTO_TEST_SURVEY:-true}" == true ]]; then
-    for name in sopralluogo-conferma-foto sopralluogo-opzioni-pdf sopralluogo-verifica-gps sopralluogo-bizzarone; do
+    for name in sopralluogo-conferma-foto sopralluogo-opzioni-pdf sopralluogo-verifica-gps sopralluogo-bizzarone sopralluogo-archivio-zip beta-impostazioni; do
         collect_capture "$name"
     done
     for name in relazione-rilievo-gps relazione-rilievo-manuale; do
@@ -84,6 +84,12 @@ if [[ "${CATASTO_TEST_SURVEY:-true}" == true ]]; then
             app_status=1
         fi
     done
+    docx=relazione-rilievo-gps.docx
+    if ! adb exec-out run-as it.catastoitalia.app cat "files/evidence/$docx" > "$report/$docx" ||
+        ! unzip -tq "$report/$docx" > /dev/null; then
+        rm -f "$report/$docx"
+        app_status=1
+    fi
 fi
 
 collect_capture diagnostica-chiaro

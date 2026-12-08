@@ -1,0 +1,9 @@
+# Aggiornamenti dell’app
+
+Catasto Italia può controllare nuove versioni su GitHub all’apertura e tramite un lavoro periodico programmato ogni 24 ore. Android può differire il lavoro in base alla connessione, alla batteria e alle sue politiche di esecuzione. Il pannello **Impostazioni → Aggiornamenti** consente anche il controllo manuale, mostra le novità e consente di limitare il download al Wi-Fi. Le notifiche di sistema usano il permesso Android quando previsto.
+
+Il controllo consulta l’elenco pubblico delle release di `petto10/catasto-android`, incluse alpha e beta. Le release a partire dalla 0.3 includono una riga di metadati `<!-- catasto-version-code: N -->` nel corpo della release. Il valore proviene dall’APK verificato dal workflow di firma. Gli allegati includono `Catasto-Italia-vVERSIONE.apk` e il file `SHA256SUMS.txt` con il digest dell’APK. L’app riconosce le release 0.2.1 e 0.2.2 con i codici storici 3 e 4.
+
+Il download avviene solo su HTTPS verso GitHub e le CDN utilizzate per i suoi allegati. Con l’opzione Wi-Fi, il download usa una connessione Wi-Fi e conserva il trasferimento parziale in caso di interruzione. L’app verifica l’intervallo restituito quando riprende il trasferimento. Prima di proporre l’installazione verifica dimensioni, checksum, identificativo `it.catastoitalia.app`, versione, codice e firma con il certificato unico della distribuzione permanente. Il nuovo nome di versione e il nuovo codice devono entrambi essere superiori a quelli installati. La firma di sviluppo resta distinta dalla catena di aggiornamento pubblica.
+
+Android presenta l’autorizzazione all’installazione da questa app, quando necessaria, e la conferma di sostituzione. L’aggiornamento mantiene l’archivio privato mediante l’installazione incrementale autorizzata dallo stesso certificato. Le build installate con un altro certificato seguono il proprio canale di distribuzione. [GitHub Releases](https://github.com/petto10/catasto-android/releases)

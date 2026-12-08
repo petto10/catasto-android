@@ -65,7 +65,7 @@ class SignedUpgradeTest {
         val phase = InstrumentationRegistry.getArguments().getString("upgradePhase")
         assumeTrue(phase == "verify" || phase == "restart")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertEquals(4L, versionCode(context))
+        assertEquals(5L, versionCode(context))
         assertNull(context.getSystemService(ConnectivityManager::class.java).activeNetwork)
         val marker = context.filesDir.resolve("upgrade-check.json")
         assertTrue("Marker del confronto assente dopo l’aggiornamento", marker.isFile)
@@ -75,23 +75,26 @@ class SignedUpgradeTest {
         val terms = TermsAcceptanceStore(context)
         assertEquals(survey.getString("logoSha256"), reportSettings.logo.sha256())
         val configuredIdentity = defaults.options().rightsIdentity(reportSettings.logo)
+        assertEquals(defaults, reportSettings.read())
+        assertTrue(!reportSettings.requiresRights(configuredIdentity))
 
         if (phase == "restart") {
-            assertEquals(defaults, reportSettings.read())
             assertEquals(previous.getLong("termsAt"), terms.readCurrent()?.acceptedAtMillis)
-            assertTrue(!reportSettings.requiresRights(configuredIdentity))
             verifyDefaultLogoInNewPdf(context, reportSettings.read(), survey.getString("entryId"))
         } else {
             assertNull("La versione precedente richiede l’accettazione delle nuove condizioni", terms.readCurrent())
-            assertTrue(reportSettings.requiresRights(reportSettings.read().options().rightsIdentity(reportSettings.logo)))
+            val savedTerms = context.getSharedPreferences("terms_acceptance", Context.MODE_PRIVATE)
+            assertEquals("1.0", savedTerms.getString("version", null))
+            assertEquals(previous.getLong("baselineTermsAt"), savedTerms.getLong("accepted_at", 0L))
             val parcel = verifyGeodataAndPreferences(context, previous)
             verifySurvey(context, parcel, survey)
-            reportSettings.save(defaults, configuredIdentity)
             marker.writeText(previous.put("termsAt", terms.accept().acceptedAtMillis).toString())
         }
     }
 
     private suspend fun verifyDefaultLogoInNewPdf(context: Context, configured: ReportDefaults, entryId: String) {
+        val archive = SurveyStore(context)
+        withTimeout(20_000) { archive.entries.first { entries -> entries.any { it.id == entryId } } }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
             val coordinator = SurveyCoordinator(
@@ -157,6 +160,8 @@ class SignedUpgradeTest {
         assertEquals("Sopralluogo di prova", survey.title)
         assertEquals("Archivio 0.2", survey.description)
         assertEquals("Nota del sopralluogo", survey.notes)
+        assertNull(survey.operator)
+        assertNull(survey.category)
         val entry = survey.entries.single()
         assertEquals(previous.getString("entryId"), entry.id)
         assertEquals("Mappale archiviato", entry.title)

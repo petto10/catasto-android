@@ -54,7 +54,7 @@ internal val ReportDefaultsSaver = listSaver<ReportDefaults, String>(
 internal fun ReportDefaultsPanel(state: SurveyState, actions: SurveyActions) {
     var editing by rememberSaveable { mutableStateOf(false) }
     Panel(Modifier.testTag("report-settings")) {
-        Text("Report PDF", style = MaterialTheme.typography.titleMedium)
+        Text("Report PDF e Word", style = MaterialTheme.typography.titleMedium)
         ReportLogoControls(
             asset = state.reportLogo,
             onPick = actions.onPickReportLogo,
@@ -77,7 +77,7 @@ internal fun ReportDefaultsPanel(state: SurveyState, actions: SurveyActions) {
         var draft by rememberSaveable(stateSaver = ReportDefaultsSaver) { mutableStateOf(state.reportDefaults) }
         AlertDialog(
             onDismissRequest = { editing = false },
-            title = { Text("Preferenze dei report PDF") },
+            title = { Text("Preferenze dei report PDF e Word") },
             text = {
                 Column(
                     Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),

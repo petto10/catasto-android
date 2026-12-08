@@ -156,6 +156,40 @@ class GeometryTest {
     }
 
     @Test
+    fun extendedRefinementRequiresRecentObservationsAcrossTheSelectedWindow() {
+        val origin = Coordinate(9.0, 45.0)
+        val local = LocalMetric(origin)
+        val startedAt = 30_000L
+        val endedAt = 150_000L
+        val distinctFixes = (0..12).map { index ->
+            GpsFix(local.unproject(if (index % 2 == 0) 0.6 else -0.6, 0.0), 6.0, startedAt + index * 10_000L)
+        }
+        val excluded = listOf(
+            GpsFix(local.unproject(500.0, 0.0), 2.0, startedAt - 1),
+            GpsFix(local.unproject(500.0, 0.0), 2.0, endedAt + 1),
+        )
+        val refined = refineFix(distinctFixes + excluded, endedAt, startedAt) as FixRefinement.Success
+        assertEquals(distinctFixes.size, refined.usedSamples)
+        assertEquals(endedAt, refined.fix.elapsedMillis)
+        assertTrue(refined.fix.accuracyMeters > 6.0)
+        assertEquals(FixRefinement.Rejected(FixRefinementFailure.INSUFFICIENT_TIME_SPAN),
+            refineFix(distinctFixes.takeLast(3), endedAt, startedAt))
+        assertEquals(FixRefinement.Rejected(FixRefinementFailure.STALE_OBSERVATIONS),
+            refineFix(distinctFixes.dropLast(1), endedAt, startedAt))
+    }
+
+    @Test
+    fun aSingleOutlierAmongThreeSamplesDoesNotEstablishMovement() {
+        val local = LocalMetric(Coordinate(9.0, 45.0))
+        val fixes = listOf(
+            GpsFix(local.unproject(0.0, 0.0), 3.0, 0L),
+            GpsFix(local.unproject(80.0, 0.0), 3.0, 6_000L),
+            GpsFix(local.unproject(0.8, 0.0), 3.0, 12_000L),
+        )
+        assertEquals(FixRefinement.Rejected(FixRefinementFailure.INSUFFICIENT_SAMPLES), refineFix(fixes))
+    }
+
+    @Test
     fun rejectsTemporaryMovementEvenIfTheUserReturnsToTheStart() {
         val local = LocalMetric(Coordinate(9.0, 45.0))
         val fixes = (0..10).map { index ->

@@ -27,6 +27,12 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
 
     suspend fun search(filter: SurveyFilter): List<SurveyEntry> = storage.search(filter)
 
+    suspend fun exportBackupArchive(destination: File) = storage.exportBackup(destination)
+
+    suspend fun previewBackupArchive(source: File): SurveyBackupSummary = storage.previewBackup(source)
+
+    suspend fun restoreBackupArchive(source: File): SurveyBackupSummary = storage.restoreBackup(source)
+
     suspend fun saveEntry(
         parcel: SurveyParcel,
         origin: SurveyOrigin,
@@ -62,23 +68,43 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
         }
     }
 
-    suspend fun saveInspection(title: String, description: String, dateMillis: Long, notes: String): SurveyInspection {
+    suspend fun saveInspection(
+        title: String,
+        description: String,
+        dateMillis: Long,
+        notes: String,
+        category: InspectionCategory? = null,
+        operator: OperatorProfile? = null,
+    ): SurveyInspection {
         require(title.isNotBlank()) { "Inserisci il titolo del sopralluogo." }
         val id = newId()
         val (_, archive) = storage.mutate {
             insertOrThrow("inspections", null, rowOf(
                 "id" to id, "title" to title.trim(), "description" to description, "date" to dateMillis,
                 "notes" to notes, "created_at" to System.currentTimeMillis(),
+                "operator_profile" to operator?.takeUnless(OperatorProfile::isBlank)?.let(::encodeOperatorProfile),
+                "category_id" to category?.id, "category_name" to category?.name,
             ))
         }
         return archive.inspections.first { it.id == id }
     }
 
-    suspend fun updateInspection(id: String, title: String, description: String, dateMillis: Long, notes: String) {
+    suspend fun updateInspection(id: String, title: String, description: String, dateMillis: Long, notes: String) =
+        updateInspection(id, title, description, dateMillis, notes, replaceCategory = false, category = null)
+
+    suspend fun updateInspection(
+        id: String, title: String, description: String, dateMillis: Long, notes: String, category: InspectionCategory?,
+    ) = updateInspection(id, title, description, dateMillis, notes, replaceCategory = true, category = category)
+
+    private suspend fun updateInspection(
+        id: String, title: String, description: String, dateMillis: Long, notes: String,
+        replaceCategory: Boolean, category: InspectionCategory?,
+    ) {
         require(title.isNotBlank()) { "Inserisci il titolo del sopralluogo." }
         storage.mutate {
-            val updated = update("inspections", rowOf("title" to title.trim(), "description" to description,
-                "date" to dateMillis, "notes" to notes), "id = ?", arrayOf(id))
+            val fields = rowOf("title" to title.trim(), "description" to description, "date" to dateMillis, "notes" to notes)
+            if (replaceCategory) fields.putAll(rowOf("category_id" to category?.id, "category_name" to category?.name))
+            val updated = update("inspections", fields, "id = ?", arrayOf(id))
             check(updated == 1) { "Sopralluogo non trovato." }
         }
     }

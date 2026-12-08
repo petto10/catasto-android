@@ -1,6 +1,6 @@
 # Catasto Italia
 
-App Android nativa per consultare la cartografia catastale italiana, a partire dalla Lombardia. La versione Alpha scarica i pacchetti pubblici di [Catasto Data](https://github.com/petto10/catasto-data) su richiesta. L’APK contiene il codice e le risorse dell’interfaccia. Le geometrie catastali e le mappe stradali offline vengono salvate nello spazio privato dell’app.
+App Android nativa per consultare la cartografia catastale italiana e documentare sopralluoghi, a partire dalla Lombardia. La beta scarica i pacchetti pubblici di Catasto Data su richiesta e conserva geometrie e mappe stradali offline nello spazio privato dell’app. [Catasto Data](https://github.com/petto10/catasto-data) · [Versioni dell’app](https://github.com/petto10/catasto-android/releases)
 
 **Catasto Italia è un’app non ufficiale.** Le stime GPS e le misure geometriche sono indicative e non sostituiscono un rilievo professionale. La superficie mostrata è calcolata dalla geometria pubblicata. L’app non accede alle superfici censuarie, alle visure o ai dati dei proprietari.
 
@@ -15,11 +15,15 @@ Le condizioni d’uso, l’informativa privacy e le avvertenze sono consultabili
 
 ## Archivio, foto e relazioni
 
-Da una scheda catastale puoi salvare il mappale nell’archivio oppure aggiungerlo a un sopralluogo. Prima di salvare, controlla il punto dell’operatore, l’età e la qualità della lettura GPS. Puoi acquisire per altri 20 secondi o confermare il salvataggio manuale. L’archivio conserva una copia locale delle geometrie e della versione cartografica associata, così resta consultabile dopo la rimozione delle mappe.
+Da una scheda catastale puoi salvare il mappale nell’archivio oppure aggiungerlo a un sopralluogo. Prima di salvare, controlla il punto dell’operatore, l’età e la qualità della lettura GPS. Puoi avviare una nuova acquisizione o confermare il salvataggio manuale senza GPS. L’archivio conserva una copia locale delle geometrie e della versione cartografica associata, così resta consultabile dopo la rimozione delle mappe.
 
 **Salva mappale con foto** mostra il riferimento prima di aprire la fotocamera e chiede conferma esplicita se il GPS mostra incertezza. Il riferimento del rilievo rimane bloccato durante lo scatto. La scheda fotografica permette di condividere separatamente l’originale e la copia con i dati impressi.
 
-Il PDF A4 si genera senza Internet da un mappale o da un sopralluogo. Configura i valori predefiniti in **Impostazioni → Report PDF**, quindi personalizza ogni relazione quando la esporti. Una relazione usa l’estratto vettoriale catastale, la posizione registrata, la scala, l’orientamento e le note disponibili. [Changelog](CHANGELOG.md) · [Verifiche della 0.2.2](docs/verifica-v0.2.2.md) · [Firma e pubblicazione](docs/firma-release.md)
+PDF A4 e Word DOCX si generano senza Internet da un mappale o da un sopralluogo. Configura i valori predefiniti in **Impostazioni → Report PDF e Word** e personalizza ogni esportazione. Il profilo operatore è facoltativo. I sopralluoghi possono conservare una copia del profilo e una categoria e si possono esportare come ZIP scegliendo i materiali da condividere.
+
+## GNSS, aggiornamenti e backup
+
+Nella rilevazione scegli tra 20, 60 e 120 secondi. **Stato GNSS** mostra satelliti visibili o usati, costellazioni e frequenze quando Android le espone. Il controllo degli aggiornamenti dell’app è separato dagli aggiornamenti cartografici. I backup possono contenere dati personali e si salvano in una destinazione scelta dall’utente. [Aggiornamenti](docs/aggiornamenti-app.md) · [Formato del backup](docs/formato-backup.md) · [Changelog](CHANGELOG.md) · [Verifiche della beta](docs/verifica-v0.3.md) · [Firma e pubblicazione](docs/firma-release.md)
 
 ## Compilazione
 
@@ -51,4 +55,4 @@ L’APK debug si trova in `app/build/outputs/apk/debug/app-debug.apk`. La CI pub
 - Base stradale OpenFreeMap © OpenMapTiles, dati © OpenStreetMap contributors. I download locali si applicano ai tasselli disponibili per l’area scelta, entro i limiti del servizio. [Condizioni OpenFreeMap](https://openfreemap.org/tos/), [licenza OpenStreetMap](https://www.openstreetmap.org/copyright)
 - Ortofoto online del volo 2024 per la Lombardia e le altre aree rilevate, MASAF / AGEA, CC BY 4.0. [Copertura, licenza e servizio](docs/base-satellitare.md)
 
-Il [contratto dati](docs/contratto-dati.md), le [note su riservatezza e limiti](docs/privacy-e-limiti.md) e i [criteri di verifica della 0.2](docs/verifica-v0.2.md) documentano il comportamento della versione Alpha. Il [resoconto della base 0.1](docs/verifica-alpha.md) conserva le prove precedenti.
+Il [contratto dati](docs/contratto-dati.md) e le [note su riservatezza e limiti](docs/privacy-e-limiti.md) documentano cartografia e posizione. Le [verifiche della 0.2.2](docs/verifica-v0.2.2.md) e il [resoconto della base 0.1](docs/verifica-alpha.md) conservano le prove precedenti.

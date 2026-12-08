@@ -59,6 +59,21 @@ internal fun decodeFix(text: String): SurveyFix = JSONObject(text).run {
     SurveyFix(getDouble("latitude"), getDouble("longitude"), doubleOrNull("accuracy_m"), getLong("at"), stringOrNull("assessment"), doubleOrNull("boundary_distance_m"))
 }
 
+fun encodeOperatorProfile(profile: OperatorProfile): String = JSONObject()
+    .put("fullName", profile.fullName)
+    .put("qualification", profile.qualification)
+    .put("organization", profile.organization)
+    .put("office", profile.office)
+    .put("employeeId", profile.employeeId)
+    .put("registration", profile.registration)
+    .put("contact", profile.contact)
+    .toString()
+
+fun decodeOperatorProfile(text: String): OperatorProfile = JSONObject(text).run {
+    OperatorProfile(optString("fullName"), optString("qualification"), optString("organization"), optString("office"),
+        optString("employeeId"), optString("registration"), optString("contact"))
+}
+
 private fun JSONObject.stringOrNull(key: String) = if (isNull(key)) null else getString(key)
 
 private fun JSONObject.doubleOrNull(key: String) = if (isNull(key)) null else getDouble(key)

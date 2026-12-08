@@ -220,9 +220,9 @@ internal fun ParcelCard(
                 modifier = Modifier.testTag("parcel-add-inspection"),
             ) { Text("Aggiungi a sopralluogo") }
             TextButton(onClick = onReport, modifier = Modifier.testTag("parcel-report")) {
-                Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Genera PDF")
+                Text("Esporta relazione")
             }
         }
         Text("Gli open data cartografici non riportano la superficie catastale censuaria.", style = MaterialTheme.typography.bodySmall)
@@ -404,7 +404,9 @@ internal fun LocationSummary(location: LocationStatus, onClick: () -> Unit) {
 @Composable
 internal fun LocationDetails(
     location: LocationStatus,
-    onSample: () -> Unit,
+    onSample: (GnssDuration) -> Unit,
+    onFinish: () -> Unit,
+    onMonitor: () -> Unit,
     onStop: () -> Unit,
     onDownload: (DownloadItem) -> Unit,
     onSelect: (ParcelInfo) -> Unit,
@@ -429,15 +431,13 @@ internal fun LocationDetails(
             MetricPanel(location.precisionMetres?.let { "± ${metric(it)} m" } ?: "—", "Precisione GPS stimata", Modifier.weight(1f))
             MetricPanel(location.borderMetres?.let { "${metric(it)} m" } ?: "—", "Distanza dal confine", Modifier.weight(1f))
         }
+        location.surveyObservation?.reading?.let {
+            Text("Latitudine ${metric(it.latitude, 6)} · Longitudine ${metric(it.longitude, 6)}")
+        }
+        location.compatibilityMetres?.let {
+            Text("Raggio di compatibilità con la cartografia ${metric(it)} m", style = MaterialTheme.typography.bodySmall)
+        }
         if (location.isNearBorder() && location.message?.contains(BORDER_WARNING) != true) Text(BORDER_WARNING)
-        val progress = location.resampleProgress
-        if (progress != null) {
-            Text("Rilevazione in corso · ${(progress * 100).toInt()}%")
-            LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-        }
-        location.resampleResult?.let {
-            Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        }
         if (location.candidates.isNotEmpty()) {
             Text("Mappali compatibili", style = MaterialTheme.typography.titleMedium)
             location.candidates.forEach { parcel -> ParcelListRow(parcel, onClick = { onSelect(parcel) }) }
@@ -445,14 +445,8 @@ internal fun LocationDetails(
         location.suggestion?.let { suggestion ->
             OutlinedButton(onClick = { onDownload(suggestion) }) { Text("Scarica ${suggestion.title}") }
         }
-        if (location.active) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val canMeasure = progress == null && location.signal != GpsSignal.PRECISE_PERMISSION_REQUIRED &&
-                    location.signal != GpsSignal.UNAVAILABLE
-                FilledTonalButton(onClick = onSample, enabled = canMeasure) { Text("Nuova rilevazione") }
-                TextButton(onClick = onStop) { Text("Ferma GPS") }
-            }
-        }
+        GnssAcquisitionControls(location, onSample, onFinish, onMonitor)
+        if (location.active) TextButton(onClick = onStop) { Text("Ferma GPS") }
         Text(PRECISION_NOTICE, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -481,7 +475,7 @@ internal fun OfflineHint(onOffline: () -> Unit, onDismiss: () -> Unit) {
 }
 
 @Composable
-internal fun WelcomeDialog(onFinish: () -> Unit) {
+internal fun WelcomeDialog(onFinish: () -> Unit, onConfigureOperator: (() -> Unit)? = null) {
     Dialog(onDismissRequest = onFinish, properties = DialogProperties(dismissOnClickOutside = false)) {
         Surface(
             shape = RoundedCornerShape(28.dp),
@@ -505,6 +499,11 @@ internal fun WelcomeDialog(onFinish: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Button(onClick = onFinish, modifier = Modifier.fillMaxWidth().testTag("welcome-finish")) { Text("Apri la mappa") }
+                onConfigureOperator?.let { configure ->
+                    TextButton(onClick = configure, modifier = Modifier.fillMaxWidth().testTag("welcome-operator")) {
+                        Text("Configura il profilo operatore")
+                    }
+                }
             }
         }
     }

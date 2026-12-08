@@ -13,8 +13,14 @@ import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import it.catastoitalia.cadastre.CadastreDatabase
 import it.catastoitalia.cadastre.ParcelQuery
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.time.Instant
+import java.util.zip.ZipInputStream
+import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -23,6 +29,69 @@ import org.junit.runner.RunWith
 /** Uses the real public GeoPackages supplied by the release-fixture script. */
 @RunWith(AndroidJUnit4::class)
 class PublishedReportTest {
+    @Test
+    fun wordReportKeepsEditableTextTablesAndAttributedEmbeddedMedia() {
+        val parcel = bizzarone()
+        val illustration = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+        val imageBytes = try {
+            illustration.eraseColor(Color.BLUE)
+            ByteArrayOutputStream().also { check(illustration.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
+        } finally {
+            illustration.recycle()
+        }
+        val image = ReportImage("Confronto foto & mappa") { ByteArrayInputStream(imageBytes) }
+        val title = "Verifica dell’area <nord> & sopralluogo"
+        val payload = ReportPayload(
+            parcels = listOf(parcel.copy(
+                gps = ReportGps(parcel.parcel.coordinate, capturedAt = Instant.parse("2026-09-23T12:30:00Z")),
+                photos = listOf(image),
+            )),
+            projectName = "Verifica catastale",
+            inspectionId = "relazione-bizzarone",
+            category = "Sopralluogo tecnico",
+            operator = ReportOperator("Tecnico di collaudo", "Geometra", organization = "Ente di collaudo"),
+            notes = "Annotazione da modificare.",
+        )
+        val zipped = ByteArrayOutputStream()
+        DocxReport.generate(zipped, ReportConfig(title = title, studio = "Ente di collaudo", logo = image), payload)
+        val parts = ZipInputStream(ByteArrayInputStream(zipped.toByteArray())).use { zip ->
+            buildMap {
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    put(entry.name, zip.readBytes())
+                }
+            }
+        }
+        val parser = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
+        val document = parser.parse(ByteArrayInputStream(parts.getValue("word/document.xml")))
+        val wordNs = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        val texts = document.getElementsByTagNameNS(wordNs, "t")
+        val editable = List(texts.length) { texts.item(it).textContent }
+        assertTrue(document.getElementsByTagNameNS(wordNs, "tbl").length >= 3)
+        assertTrue(editable.containsAll(listOf(
+            title, parcel.parcel.reference, "Sopralluogo tecnico", "Tecnico di collaudo", "Geometra",
+            "Annotazione da modificare.", "Confronto foto & mappa", "Posizione GPS dell’operatore",
+            "Non disponibile", "Firma",
+        )))
+        assertEquals(1, editable.count { it == "Ente di collaudo" })
+        assertTrue(editable.any { "Agenzia delle Entrate, CC BY 4.0" in it })
+        assertTrue(editable.any { "creativecommons.org/licenses/by/4.0/" in it })
+        assertFalse(editable.any { "Dichiarazione di responsabilità" in it })
+        assertEquals(4, document.getElementsByTagNameNS(wordNs, "drawing").length)
+
+        assertTrue(parts.containsKey("[Content_Types].xml"))
+        assertTrue(parts.containsKey("word/styles.xml"))
+        val relationships = parser.parse(ByteArrayInputStream(parts.getValue("word/_rels/document.xml.rels")))
+        val includes = relationships.getElementsByTagNameNS(
+            "http://schemas.openxmlformats.org/package/2006/relationships", "Relationship",
+        )
+        for (index in 0 until includes.length) {
+            val target = includes.item(index).attributes.getNamedItem("Target").nodeValue
+            assertTrue(parts.getValue("word/$target").isNotEmpty())
+        }
+        assertEquals(5, includes.length)
+    }
+
     @Test
     fun singleParcelProducesPrintableMapAndDecodableQr() {
         val parcel = bizzarone()

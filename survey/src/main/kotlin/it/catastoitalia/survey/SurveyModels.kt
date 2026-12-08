@@ -70,7 +70,50 @@ data class SurveyInspection(
     val createdAtMillis: Long,
     val entries: List<SurveyEntry>,
     val photos: List<SurveyPhoto>,
+    val category: InspectionCategory? = null,
+    val operator: OperatorProfile? = null,
 )
+
+/** Values captured at the time of the survey. Editing the current profile does not modify them. */
+data class OperatorProfile(
+    val fullName: String = "",
+    val qualification: String = "",
+    val organization: String = "",
+    val office: String = "",
+    val employeeId: String = "",
+    val registration: String = "",
+    val contact: String = "",
+) {
+    val isBlank: Boolean
+        get() = listOf(fullName, qualification, organization, office, employeeId, registration, contact).all(String::isBlank)
+
+    fun normalized() = OperatorProfile(fullName.trim(), qualification.trim(), organization.trim(), office.trim(),
+        employeeId.trim(), registration.trim(), contact.trim())
+}
+
+data class InspectionCategory(val id: String, val name: String) {
+    init {
+        require(id.isNotBlank() && name.isNotBlank())
+    }
+}
+
+val defaultInspectionCategories: List<InspectionCategory> = listOf(
+    InspectionCategory("technical", "Sopralluogo tecnico"),
+    InspectionCategory("environment", "Segnalazione ambientale"),
+    InspectionCategory("waste", "Abbandono di rifiuti"),
+    InspectionCategory("instability", "Dissesto idrogeologico"),
+    InspectionCategory("municipal-assets", "Verifica del patrimonio comunale"),
+    InspectionCategory("trees", "Alberi caduti o pericolanti"),
+    InspectionCategory("planning", "Verifica urbanistica ed edilizia"),
+    InspectionCategory("roads", "Manutenzione stradale"),
+    InspectionCategory("territory", "Verifica del territorio"),
+    InspectionCategory("civil-protection", "Protezione Civile"),
+    InspectionCategory("forestry", "Sopralluogo forestale"),
+    InspectionCategory("property", "Verifica di proprietà"),
+    InspectionCategory("general", "Sopralluogo generico"),
+)
+
+val generalInspectionCategory: InspectionCategory = defaultInspectionCategories.last()
 
 data class SurveyPhoto(
     val id: String,

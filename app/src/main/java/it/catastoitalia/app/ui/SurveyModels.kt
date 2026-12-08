@@ -1,5 +1,8 @@
 package it.catastoitalia.app.ui
 
+import it.catastoitalia.survey.InspectionCategory
+import it.catastoitalia.survey.OperatorProfile
+import it.catastoitalia.survey.defaultInspectionCategories
 import java.time.LocalDate
 
 enum class ParcelOrigin { MANUAL, GPS }
@@ -43,6 +46,7 @@ data class InspectionDraft(
     val description: String = "",
     val date: LocalDate = LocalDate.now(),
     val notes: String = "",
+    val category: InspectionCategory? = null,
 )
 
 data class InspectionParcelInfo(val id: String, val reference: RecordedParcel)
@@ -61,6 +65,9 @@ data class InspectionInfo(
     val details: InspectionDraft,
     val parcels: List<InspectionParcelInfo> = emptyList(),
     val photos: List<InspectionPhotoInfo> = emptyList(),
+    val operator: OperatorProfile? = null,
+    val hasArchivedGeometry: Boolean = false,
+    val hasArchivedCoordinates: Boolean = false,
 )
 
 data class CaptureStart(
@@ -109,6 +116,8 @@ sealed interface ReportTarget {
 
 enum class ReportSection { CARTOGRAPHY, COORDINATES, GPS, MEASUREMENTS, NOTES, PHOTOS, QR, SIGNATURE }
 
+enum class ReportFormat(val label: String) { PDF("PDF"), DOCX("Word (DOCX)"), ZIP("archivio ZIP") }
+
 data class ReportDefaults(
     val title: String = "Relazione catastale",
     val header: String = "",
@@ -148,13 +157,17 @@ data class ReportOptions(
     val share: Boolean = true,
     val office: String = "",
     val logo: ReportLogo = ReportLogo.Default,
+    val format: ReportFormat = ReportFormat.PDF,
 )
 
 data class ReportConsentPrompt(
     val token: String,
     val requiresRights: Boolean,
-    val generatesPdf: Boolean,
-)
+    val format: ReportFormat?,
+) {
+    val generatesDocument: Boolean get() = format != null
+    val generatesPdf: Boolean get() = format == ReportFormat.PDF
+}
 
 data class SurveyState(
     val savedParcels: List<SavedParcelInfo> = emptyList(),
@@ -168,6 +181,11 @@ data class SurveyState(
     val reportDefaultRightsRequired: Boolean = false,
     val reportConsent: ReportConsentPrompt? = null,
     val reportInProgress: Boolean = false,
+    val operatorDraft: OperatorProfile? = null,
+    val operatorProfile: OperatorProfile? = null,
+    val offerOperatorSetup: Boolean = false,
+    val inspectionCategories: List<InspectionCategory> = defaultInspectionCategories,
+    val inspectionZip: InspectionZipState = InspectionZipState(),
 )
 
 data class SurveyActions(
@@ -196,4 +214,11 @@ data class SurveyActions(
     val onCreateReport: (ReportTarget, ReportOptions) -> Unit = { _, _ -> },
     val onConfirmReportConsent: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
     val onDismissReportConsent: (String) -> Unit = {},
+    val onSaveOperatorProfile: (OperatorProfile, Boolean) -> Unit = { _, _ -> },
+    val onSkipOperatorSetup: () -> Unit = {},
+    val onSaveInspectionCategory: (String?, String) -> Unit = { _, _ -> },
+    val onDeleteInspectionCategory: (String) -> Unit = {},
+    val onPrepareInspectionZip: (String, Set<InspectionZipPart>) -> Unit = { _, _ -> },
+    val onSendInspectionZip: (String, Boolean) -> Unit = { _, _ -> },
+    val onDismissInspectionZip: (String) -> Unit = {},
 )

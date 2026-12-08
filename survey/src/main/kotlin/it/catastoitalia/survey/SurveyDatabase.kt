@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.io.File
 
-internal class SurveyDatabase(context: Context, databaseFile: File) : SQLiteOpenHelper(context, databaseFile.absolutePath, null, 1) {
+internal class SurveyDatabase(context: Context, databaseFile: File) : SQLiteOpenHelper(context, databaseFile.absolutePath, null, 2) {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.setForeignKeyConstraintsEnabled(true)
@@ -36,7 +36,10 @@ internal class SurveyDatabase(context: Context, databaseFile: File) : SQLiteOpen
                 description TEXT NOT NULL,
                 date INTEGER NOT NULL,
                 notes TEXT NOT NULL,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                operator_profile TEXT,
+                category_id TEXT,
+                category_name TEXT
             )
         """.trimIndent())
         db.execSQL("""
@@ -82,7 +85,10 @@ internal class SurveyDatabase(context: Context, databaseFile: File) : SQLiteOpen
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("Migrazione archivio sopralluoghi mancante da $oldVersion a $newVersion")
+        check(oldVersion == 1 && newVersion == 2) { "Migrazione archivio sopralluoghi mancante da $oldVersion a $newVersion" }
+        db.execSQL("ALTER TABLE inspections ADD COLUMN operator_profile TEXT")
+        db.execSQL("ALTER TABLE inspections ADD COLUMN category_id TEXT")
+        db.execSQL("ALTER TABLE inspections ADD COLUMN category_name TEXT")
     }
 }
 
@@ -191,6 +197,10 @@ internal fun SQLiteDatabase.readArchive(): SurveyArchive {
             entries = linkedEntries,
             photos = (photosByInspection[id].orEmpty() + linkedPhotos).distinctBy(SurveyPhoto::id)
                 .sortedByDescending(SurveyPhoto::capturedAtMillis),
+            category = it.nullableText("category_id")?.let { categoryId ->
+                it.nullableText("category_name")?.let { name -> InspectionCategory(categoryId, name) }
+            },
+            operator = it.nullableText("operator_profile")?.let(::decodeOperatorProfile),
         )
     }
     return SurveyArchive(entries, inspections)

@@ -45,6 +45,7 @@ internal fun CatastoScreen(
     var showLayers by rememberSaveable { mutableStateOf(false) }
     var showMeasure by rememberSaveable { mutableStateOf(false) }
     var showPosition by rememberSaveable { mutableStateOf(false) }
+    var showOperatorSetup by rememberSaveable { mutableStateOf(false) }
     var showRoadDownload by rememberSaveable { mutableStateOf(false) }
     var pendingDownload by remember { mutableStateOf<DownloadItem?>(null) }
     var pendingDelete by remember { mutableStateOf<DownloadItem?>(null) }
@@ -216,7 +217,9 @@ internal fun CatastoScreen(
         ModalBottomSheet(onDismissRequest = { showPosition = false }) {
             LocationDetails(
                 state.location,
-                onSample = actions.onResample,
+                onSample = actions.onStartGnssAcquisition,
+                onFinish = actions.onFinishGnssAcquisition,
+                onMonitor = actions.onMonitorGnss,
                 onStop = {
                     actions.onStopLocation()
                     showPosition = false
@@ -299,7 +302,10 @@ internal fun CatastoScreen(
     }
 
     state.survey.capturePrompt?.let {
-        CaptureReferenceDialog(it, state.survey.inspections, actions.survey, state.location, actions.onSampleSurveyGps)
+        CaptureReferenceDialog(
+            it, state.survey.inspections, actions.survey, state.location,
+            actions.onStartGnssAcquisition, actions.onFinishGnssAcquisition, actions.onMonitorGnss,
+        )
     }
     reportTarget?.let { ReportOptionsDialog(it, state.survey, actions.survey) { reportTarget = null } }
     ReportConsentDialogs(state.survey, actions.survey)
@@ -319,6 +325,7 @@ internal fun CatastoScreen(
         InspectionEditor(
             InspectionDraft(),
             editing = false,
+            categories = state.survey.inspectionCategories,
             onDismiss = { createInspection = false },
             onSave = {
                 actions.survey.onSaveInspection(null, it)
@@ -327,7 +334,18 @@ internal fun CatastoScreen(
         )
     }
 
-    if (state.showWelcome) WelcomeDialog(actions.onFinishWelcome)
+    if (state.showWelcome) {
+        val configure = if (state.survey.offerOperatorSetup) {
+            {
+                actions.onFinishWelcome()
+                showOperatorSetup = true
+            }
+        } else null
+        WelcomeDialog(actions.onFinishWelcome, onConfigureOperator = configure)
+    }
+    if (showOperatorSetup && !state.showWelcome) {
+        OperatorSetupDialog(state.survey, actions.survey) { showOperatorSetup = false }
+    }
 }
 
 @Composable

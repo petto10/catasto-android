@@ -6,14 +6,14 @@ on:
       version:
         description: Versione da preparare, incluso il prefisso v
         required: true
-        default: v0.2.2-alpha01
+        default: v0.3.0-beta.1
         type: string
       verification_run:
         description: ID della verifica automatica riuscita su main per lo stesso commit
         required: true
         type: string
       publish:
-        description: Pubblica l’APK firmato come pre-release GitHub
+        description: Pubblica l’APK firmato su GitHub
         required: false
         default: false
         type: boolean
@@ -40,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == refs/heads/main ]]
-          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha[0-9]+$ ]]
+          [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta)\.?[0-9]+)?$ ]]
           [[ "$VERIFY_RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VERIFY_RUN_ID" | jq -e \
             --arg sha "$GITHUB_SHA" \
@@ -109,7 +109,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Pubblica la pre-release firmata
+    name: Pubblica la versione firmata
     needs: sign
     if: inputs.publish
     runs-on: ubuntu-latest
@@ -139,6 +139,14 @@ jobs:
           notes="$RUNNER_TEMP/catasto-release-notes.md"
           awk -v heading="## $VERSION" '$0 == heading { section=1; next } section && /^## / { exit } section' CHANGELOG.md > "$notes"
           test -s "$notes"
+          package=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "build/signed/$apk" | awk '/^package: /')
+          grep -Fq "name='it.catastoitalia.app'" <<< "$package"
+          grep -Fq "versionName='${VERSION#v}'" <<< "$package"
+          version_code=$(sed -n "s/.* versionCode='\([0-9][0-9]*\)'.*/\1/p" <<< "$package")
+          [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
+          printf '\n<!-- catasto-version-code: %s -->\n' "$version_code" >> "$notes"
+          prerelease=false
+          if [[ "$VERSION" == *-* ]]; then prerelease=true; fi
 
           # An existing tag must point to the checked and signed commit.
           if git ls-remote --exit-code origin "refs/tags/$VERSION" > /dev/null; then
@@ -150,24 +158,49 @@ jobs:
           release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
             --jq ".[] | select(.tag_name == \"$VERSION\") | .id")
           if [[ -z "$release_id" ]]; then
-            gh release create "$VERSION" --target "$GITHUB_SHA" --draft --prerelease \
-              --title "Catasto Italia $VERSION" --notes-file "$notes"
-            release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases" \
-              --jq ".[] | select(.tag_name == \"$VERSION\") | .id")
+            release=$(gh api "repos/$GITHUB_REPOSITORY/releases" --method POST \
+              --raw-field tag_name="$VERSION" --raw-field target_commitish="$GITHUB_SHA" \
+              --raw-field name="Catasto Italia $VERSION" --field body=@"$notes" \
+              --field draft=true --field prerelease="$prerelease")
+            release_id=$(jq -er '.id' <<< "$release")
+          else
+            release=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id")
           fi
           [[ "$release_id" =~ ^[0-9]+$ ]]
           draft="repos/$GITHUB_REPOSITORY/releases/$release_id"
-          release=$(gh api "$draft")
-          jq -e --arg sha "$GITHUB_SHA" --arg version "$VERSION" \
-            '.draft and .prerelease and .tag_name == $version and .target_commitish == $sha' <<< "$release"
+          jq -e --arg sha "$GITHUB_SHA" --arg version "$VERSION" --argjson pre "$prerelease" \
+            --arg marker "<!-- catasto-version-code: $version_code -->" \
+            '.draft and .prerelease == $pre and .tag_name == $version and .target_commitish == $sha
+             and (.body | contains($marker))' <<< "$release"
+          upload_url=$(jq -er '.upload_url | split("{")[0]' <<< "$release")
+          [[ "$upload_url" == "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$release_id/assets" ]]
 
+          declare -A digests
           for asset in "build/signed/$apk" build/signed/SHA256SUMS.txt CHANGELOG.md; do
             name=${asset##*/}
-            digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f1)"
+            digests["$name"]="sha256:$(sha256sum "$asset" | cut -d ' ' -f1)"
             if ! jq -e --arg name "$name" 'any(.assets[]; .name == $name)' <<< "$release" > /dev/null; then
-              gh release upload "$VERSION" "$asset"
+              curl --fail-with-body --silent --show-error --request POST \
+                --header "Authorization: Bearer $GH_TOKEN" \
+                --header 'Content-Type: application/octet-stream' --data-binary "@$asset" \
+                "$upload_url?name=$name" | jq -e --arg name "$name" --arg digest "${digests[$name]}" \
+                '.name == $name and .state == "uploaded" and .digest == $digest'
             fi
-            gh api "$draft" | jq -e --arg name "$name" --arg digest "$digest" \
-              'any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)'
           done
-          gh release edit "$VERSION" --draft=false --prerelease
+          verified=false
+          for delay in 1 2 4 8; do
+            if gh api "$draft" | jq -e --arg apk "$apk" \
+                --arg apk_digest "${digests[$apk]}" \
+                --arg sums_digest "${digests[SHA256SUMS.txt]}" \
+                --arg log_digest "${digests[CHANGELOG.md]}" \
+                '(.assets | length) == 3
+                 and any(.assets[]; .name == $apk and .state == "uploaded" and .digest == $apk_digest)
+                 and any(.assets[]; .name == "SHA256SUMS.txt" and .state == "uploaded" and .digest == $sums_digest)
+                 and any(.assets[]; .name == "CHANGELOG.md" and .state == "uploaded" and .digest == $log_digest)'; then
+              verified=true
+              break
+            fi
+            sleep "$delay"
+          done
+          [[ "$verified" == true ]]
+          gh api "$draft" --method PATCH --field draft=false --field prerelease="$prerelease" --jq '.html_url'

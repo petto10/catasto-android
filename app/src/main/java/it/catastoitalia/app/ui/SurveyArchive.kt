@@ -34,6 +34,12 @@ internal fun SurveyArchive(
     var query by rememberSaveable { mutableStateOf("") }
     var origin by rememberSaveable { mutableStateOf<ParcelOrigin?>(null) }
     var since by rememberSaveable { mutableStateOf<Long?>(null) }
+    var inspectionsSince by rememberSaveable { mutableStateOf<Long?>(null) }
+    var before by rememberSaveable { mutableStateOf<Long?>(null) }
+    var categoryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var municipality by rememberSaveable { mutableStateOf<String?>(null) }
+    var operator by rememberSaveable { mutableStateOf<String?>(null) }
+    val filters = InspectionArchiveFilters(categoryId, municipality, operator, before)
     var showFilters by rememberSaveable { mutableStateOf(false) }
     var selectedParcelId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedInspectionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -62,6 +68,7 @@ internal fun SurveyArchive(
             onAddParcel = { onAddParcelToInspection(selectedInspection.id) },
             onReport = onReport,
             readOnly = readOnly,
+            zipState = state.inspectionZip,
         )
         else -> {
             val words = remember(query) { query.trim().split(Regex("\\s+")).filter { it.isNotBlank() } }
@@ -74,12 +81,15 @@ internal fun SurveyArchive(
                         listOf(saved.title, saved.notes, reference.keywords()).matches(words)
                 }
             }
-            val filteredInspections = remember(state.inspections, words, parcelOrigin, sinceDay) {
+            val earliestInspection = inspectionsSince
+            val filteredInspections = remember(state.inspections, words, parcelOrigin, earliestInspection, filters) {
                 state.inspections.filter { inspection ->
-                    (sinceDay == null || inspection.details.date.toEpochDay() >= sinceDay) &&
+                    (earliestInspection == null || inspection.details.date.toEpochDay() >= earliestInspection) &&
                         (parcelOrigin == null || inspection.parcels.any { it.reference.origin == parcelOrigin }) &&
-                        listOf(inspection.details.title, inspection.details.description, inspection.details.notes, dateLabel(inspection.details.date))
-                            .plus(inspection.parcels.map { it.reference.keywords() }).matches(words)
+                        filters.matches(inspection) &&
+                        listOfNotNull(inspection.details.title, inspection.details.description, inspection.details.notes,
+                            dateLabel(inspection.details.date), inspection.details.category?.name, inspection.operatorLabel())
+                            .plus(inspection.references().map { it.keywords() }.toList()).matches(words)
                 }
             }
             PageList {
@@ -119,10 +129,11 @@ internal fun SurveyArchive(
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { showFilters = true }) {
+                        TextButton(onClick = { showFilters = true }, modifier = Modifier.testTag("archive-filters")) {
                             Icon(Icons.Outlined.FilterList, contentDescription = null, modifier = Modifier.size(19.dp))
                             Spacer(Modifier.width(6.dp))
-                            val active = listOf(origin, since).count { it != null }
+                            val active = listOf(origin, if (inspections) inspectionsSince else since).count { it != null } +
+                                if (inspections) filters.count else 0
                             Text(if (active > 0) "Filtri ($active)" else "Filtri")
                         }
                         Spacer(Modifier.weight(1f))
@@ -143,8 +154,8 @@ internal fun SurveyArchive(
                         ArchiveItem(
                             Icons.Outlined.FolderOpen,
                             inspection.details.title,
-                            dateLabel(inspection.details.date) +
-                                " · ${inspection.parcels.size} mappali · ${inspection.photos.size} foto",
+                            listOfNotNull(dateLabel(inspection.details.date), inspection.details.category?.name,
+                                "${inspection.parcels.size} mappali · ${inspection.photos.size} foto").joinToString(" · "),
                             inspection.details.description,
                             onOpen = { selectedInspectionId = inspection.id },
                         )
@@ -185,9 +196,22 @@ internal fun SurveyArchive(
     }
 
     if (showFilters) {
-        ArchiveFilterDialog(origin, since?.let(LocalDate::ofEpochDay), onDismiss = { showFilters = false }) { selectedOrigin, selectedSince ->
+        val options = if (inspections) remember(state.inspections, state.inspectionCategories) {
+            InspectionArchiveOptions(
+                categories = (state.inspectionCategories + state.inspections.mapNotNull { it.details.category })
+                    .distinctBy { it.id }.associate { it.id to it.name },
+                municipalities = state.inspections.flatMap { it.municipalities().toList() }.distinct().sorted(),
+                operators = state.inspections.mapNotNull { it.operatorLabel() }.distinct().sorted(),
+            )
+        } else null
+        ArchiveFilterDialog(origin, if (inspections) inspectionsSince else since, filters, options,
+            onDismiss = { showFilters = false }) { selectedOrigin, selectedSince, selected ->
             origin = selectedOrigin
-            since = selectedSince?.toEpochDay()
+            if (inspections) inspectionsSince = selectedSince else since = selectedSince
+            categoryId = selected.categoryId
+            municipality = selected.municipality
+            operator = selected.operator
+            before = selected.throughDay
             showFilters = false
         }
     }
@@ -196,6 +220,7 @@ internal fun SurveyArchive(
         InspectionEditor(
             initial = selectedInspection?.details ?: InspectionDraft(),
             editing = selectedInspection != null,
+            categories = state.inspectionCategories,
             onDismiss = { editingInspection = false },
             onSave = {
                 actions.onSaveInspection(selectedInspection?.id, it)
@@ -203,6 +228,40 @@ internal fun SurveyArchive(
             },
         )
     }
+    state.inspectionZip.ready?.let { InspectionZipReadyDialog(it, actions) }
+}
+
+internal data class InspectionArchiveFilters(
+    val categoryId: String? = null,
+    val municipality: String? = null,
+    val operator: String? = null,
+    val throughDay: Long? = null,
+) {
+    val count get() = listOf(categoryId, municipality, operator, throughDay).count { it != null }
+
+    fun matches(inspection: InspectionInfo): Boolean =
+        (categoryId == null || categoryId == inspection.details.category?.id.orEmpty()) &&
+            (municipality == null || municipality in inspection.municipalities()) &&
+            (operator == null || operator == inspection.operatorLabel().orEmpty()) &&
+            (throughDay == null || inspection.details.date.toEpochDay() <= throughDay)
+}
+
+internal data class InspectionArchiveOptions(
+    val categories: Map<String, String>,
+    val municipalities: List<String>,
+    val operators: List<String>,
+)
+
+private fun InspectionInfo.references(): Sequence<RecordedParcel> =
+    parcels.asSequence().map { it.reference } + photos.asSequence().map { it.reference }
+
+private fun InspectionInfo.municipalities(): Sequence<String> = references().map { it.parcel }.map { parcel ->
+    val province = parcel.provinceCode?.takeIf(String::isNotBlank)?.let { " ($it)" }.orEmpty()
+    parcel.municipality + province
+}
+
+internal fun InspectionInfo.operatorLabel(): String? = operator?.run {
+    listOf(fullName, qualification, organization, office, employeeId, registration, contact).firstOrNull(String::isNotBlank)
 }
 
 @Composable
