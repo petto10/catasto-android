@@ -8,6 +8,8 @@ La CI genera documenti da mappali salvati, con e senza lettura dell’operatore.
 
 I backup possono contenere informazioni personali. Conservare file e password separatamente quando il backup è protetto. L’anteprima del ripristino serve a controllare i contenuti e la gestione dei duplicati prima della conferma. La condivisione di una fotografia originale può includerne i metadati.
 
+La schermata di riepilogo è stata catturata su emulatore dopo la creazione di un archivio ZIP per Bizzarone. [Screenshot del riepilogo ZIP](screenshots/beta-archivio-zip.png)
+
 ## GNSS e dispositivi fisici
 
 Le prove automatiche verificano i flussi software, la validazione delle letture e la cartografia reale di Bizzarone e Milano. Le letture deterministiche introdotte in emulatore non misurano il ricevitore GNSS. Verificare su hardware reale visibilità e utilizzo delle costellazioni, frequenze riportate, prestazioni al chiuso e all’aperto, stabilità del fix e consumo energetico. La posizione della mappa online può determinare quali tasselli vengono richiesti. [Informativa privacy](../PRIVACY.md)

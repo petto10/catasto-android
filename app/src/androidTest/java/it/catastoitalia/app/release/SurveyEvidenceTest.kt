@@ -96,6 +96,9 @@ class SurveyEvidenceTest {
 
         compose.waitUntil(45_000) { existsTag("welcome-finish") || existsTag("tab-archive") }
         if (existsTag("welcome-finish")) compose.onNodeWithTag("welcome-finish").performClick()
+        compose.onNodeWithTag("tab-settings").activate()
+        waitForText("Profilo operatore")
+        capture(evidence.resolve("beta-impostazioni.png"))
         compose.onNodeWithTag("tab-archive").performClick()
         compose.onNodeWithTag("archive-inspections").performClick()
         compose.onNodeWithTag("inspection-new").performClick()
@@ -185,9 +188,6 @@ class SurveyEvidenceTest {
         capture(evidence.resolve("sopralluogo-archivio-zip.png"), dialog = true)
         compose.onNodeWithText("Annulla").activate()
         runBlocking { exportEvidence(context, evidence, withGps.id, withoutGps.id) }
-        compose.onNodeWithTag("tab-settings").activate()
-        waitForText("Profilo operatore")
-        capture(evidence.resolve("beta-impostazioni.png"))
     }
 
     private fun confirmReading() {

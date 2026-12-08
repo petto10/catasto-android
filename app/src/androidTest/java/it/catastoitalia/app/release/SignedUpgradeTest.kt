@@ -93,6 +93,8 @@ class SignedUpgradeTest {
     }
 
     private suspend fun verifyDefaultLogoInNewPdf(context: Context, configured: ReportDefaults, entryId: String) {
+        val archive = SurveyStore(context)
+        withTimeout(20_000) { archive.entries.first { entries -> entries.any { it.id == entryId } } }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
             val coordinator = SurveyCoordinator(

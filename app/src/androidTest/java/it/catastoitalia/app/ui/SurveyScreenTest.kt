@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -68,8 +69,11 @@ class SurveyScreenTest {
         compose.onNodeWithTag("archive-inspections").performClick()
         compose.onNodeWithText(excluded.details.title).assertIsDisplayed()
         compose.onNodeWithTag("archive-filters").performClick()
-        compose.onNodeWithTag("archive-category-filter").performClick()
-        compose.onNodeWithText(inspected.details.category!!.name).performClick()
+        val filter = compose.onNodeWithTag("archive-category-filter")
+        val category = requireNotNull(inspected.details.category)
+        filter.performClick()
+        compose.onNodeWithText(category.name).performScrollTo().assertIsDisplayed().performClick()
+        filter.assertTextContains(category.name)
         compose.onNodeWithTag("archive-apply-filters").performClick()
         compose.onNodeWithText(inspected.details.title).assertIsDisplayed()
         compose.onNodeWithText(excluded.details.title).assertDoesNotExist()
