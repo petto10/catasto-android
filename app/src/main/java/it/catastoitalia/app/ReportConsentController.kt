@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.SystemClock
 import it.catastoitalia.app.ui.ReportConsentPrompt
 import it.catastoitalia.app.ui.ReportDefaults
+import it.catastoitalia.app.ui.ReportFormat
 import it.catastoitalia.app.ui.ReportLogo
 import it.catastoitalia.app.ui.ReportOptions
 import it.catastoitalia.app.ui.SurveyState
@@ -73,7 +74,7 @@ internal class ReportConsentController(
         }
     }
 
-    suspend fun requestPdf(options: ReportOptions, generate: suspend (File?) -> Unit) = propose {
+    suspend fun requestDocument(options: ReportOptions, generate: suspend (File?) -> Unit) = propose {
         val staged = withContext(Dispatchers.IO) {
             when (val choice = options.logo) {
                 ReportLogo.Default -> localLogo()?.let { stageReportLogo(context, Uri.fromFile(it), output) }
@@ -84,7 +85,7 @@ internal class ReportConsentController(
         offerLogo(staged) {
             val identity = withContext(Dispatchers.IO) { options.rightsIdentity(staged) }
             val requiresRights = store.requiresRights(identity, singleReport = true)
-            request(requiresRights, generatesPdf = true, stagedLogo = staged) {
+            request(requiresRights, format = options.format, stagedLogo = staged) {
                 if (requiresRights) {
                     val isDefault = withContext(Dispatchers.IO) {
                         val isDefault = identity == defaultIdentity()
@@ -100,7 +101,7 @@ internal class ReportConsentController(
 
     suspend fun confirm(token: String, rightsAccepted: Boolean, responsibilityAccepted: Boolean) = mutex.withLock {
         val choice = pending?.takeIf { it.prompt.token == token } ?: return@withLock
-        if (choice.prompt.requiresRights && !rightsAccepted || choice.prompt.generatesPdf && !responsibilityAccepted) {
+        if (choice.prompt.requiresRights && !rightsAccepted || choice.prompt.generatesDocument && !responsibilityAccepted) {
             return@withLock
         }
         clear()
@@ -132,15 +133,15 @@ internal class ReportConsentController(
 
     private suspend fun request(
         requiresRights: Boolean,
-        generatesPdf: Boolean = false,
+        format: ReportFormat? = null,
         stagedLogo: File? = null,
         complete: suspend () -> Unit,
     ) {
-        if (!requiresRights && !generatesPdf) {
+        if (!requiresRights && format == null) {
             complete()
             return
         }
-        val prompt = ReportConsentPrompt(UUID.randomUUID().toString(), requiresRights, generatesPdf)
+        val prompt = ReportConsentPrompt(UUID.randomUUID().toString(), requiresRights, format)
         pending = Pending(prompt, stagedLogo, complete)
         state.update { it.copy(reportConsent = prompt) }
     }

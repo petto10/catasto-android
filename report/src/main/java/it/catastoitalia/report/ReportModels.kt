@@ -37,7 +37,32 @@ data class ReportPayload(
     val reportId: String? = null,
     val inspectionId: String? = null,
     val inspectionDate: Instant? = null,
+    val category: String? = null,
+    val operator: ReportOperator? = null,
 )
+
+data class ReportOperator(
+    val name: String,
+    val qualification: String,
+    val organization: String = "",
+    val office: String = "",
+    val identifier: String = "",
+    val registration: String = "",
+    val contact: String = "",
+) {
+    internal fun details(config: ReportConfig): List<Pair<String, String>> = listOf(
+        "Operatore" to name.unlessAlreadyShown(config.professional),
+        "Qualifica" to qualification,
+        "Ente" to organization.unlessAlreadyShown(config.studio),
+        "Ufficio" to office.unlessAlreadyShown(config.office),
+        "Matricola o identificativo" to identifier,
+        "Iscrizione all’albo" to registration,
+        "Recapito professionale" to contact,
+    ).filter { (_, value) -> value.isNotBlank() }
+}
+
+private fun String.unlessAlreadyShown(displayed: String): String =
+    if (trim().equals(displayed.trim(), ignoreCase = true)) "" else this
 
 data class ReportParcel(
     val parcel: Parcel,

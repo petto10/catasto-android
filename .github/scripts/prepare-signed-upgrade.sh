@@ -2,7 +2,7 @@
 set -euo pipefail
 
 artifacts="${1:?Indicare la directory degli APK di prova}"
-baseline_commit=36cadef8aa1405a00637da9037ea8f60a4eb8ca4
+baseline_commit=8661fad209a42290c96049375f31ca84b056ad8a
 umask 077
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/catasto-upgrade.XXXXXX")
 baseline="$work/baseline"
@@ -16,9 +16,9 @@ if ! git cat-file -e "$baseline_commit^{commit}" 2>/dev/null; then
     git fetch --no-tags --depth=1 origin "$baseline_commit"
 fi
 git worktree add --quiet --detach "$baseline" "$baseline_commit"
-# Compile instrumentation against the same app version it runs against.
-# This fixture changes only the test source in the published baseline worktree.
-git -C "$baseline" apply --unidiff-zero "$PWD/.github/scripts/fixtures/v021-upgrade-prepare.patch"
+# Compile the fixture against the published application, without changing its source.
+install -m 600 .github/scripts/fixtures/PublishedAlphaPreparationTest.kt \
+    "$baseline/app/src/androidTest/java/it/catastoitalia/app/release/PublishedAlphaPreparationTest.kt"
 ./gradlew --no-daemon -p "$baseline" :app:assembleRelease :app:assembleDebugAndroidTest
 ./gradlew --no-daemon :app:assembleRelease :app:assembleDebugAndroidTest
 

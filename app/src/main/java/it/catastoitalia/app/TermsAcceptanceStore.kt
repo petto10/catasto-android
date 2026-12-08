@@ -3,7 +3,7 @@ package it.catastoitalia.app
 import android.content.Context
 
 // Update together with TERMS_OF_USE.md whenever acceptance must be renewed.
-internal const val CURRENT_TERMS_VERSION = "1.0"
+internal const val CURRENT_TERMS_VERSION = "2.0"
 
 internal data class TermsAcceptance(val version: String, val acceptedAtMillis: Long)
 

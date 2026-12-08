@@ -1,5 +1,6 @@
 package it.catastoitalia.report
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path
@@ -7,6 +8,7 @@ import android.graphics.PointF
 import android.graphics.RectF
 import it.catastoitalia.cadastre.Coordinate
 import it.catastoitalia.cadastre.Polygon
+import java.io.OutputStream
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.log10
@@ -14,6 +16,36 @@ import kotlin.math.pow
 
 internal const val MAP_BLOCK_HEIGHT = 248f
 private const val MAP_HEIGHT = 220f
+
+/** Local cartographic extract reused by editable reports and survey archives. */
+object ReportCartography {
+    fun writePng(output: OutputStream, parcel: ReportParcel, includeGps: Boolean) {
+        bitmap(parcel, includeGps).let { image ->
+            try {
+                check(image.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Scrittura dell’estratto non riuscita." }
+            } finally {
+                image.recycle()
+            }
+        }
+    }
+
+    internal fun bitmap(parcel: ReportParcel, includeGps: Boolean): Bitmap =
+        Bitmap.createBitmap((CONTENT_WIDTH * 2).toInt(), ((MAP_BLOCK_HEIGHT + 12) * 2).toInt(), Bitmap.Config.ARGB_8888)
+            .apply {
+                try {
+                    Canvas(this).apply {
+                        drawColor(Ink.paper)
+                        scale(2f, 2f)
+                        translate(-MARGIN, 0f)
+                        drawReportMap(parcel, parcel.gps.takeIf { includeGps }, 0f)
+                        putText(CADASTRAL_CREDIT, MARGIN, MAP_BLOCK_HEIGHT, CONTENT_WIDTH, 8f, Ink.muted)
+                    }
+                } catch (error: Exception) {
+                    recycle()
+                    throw error
+                }
+            }
+}
 
 internal fun Canvas.drawReportMap(item: ReportParcel, gps: ReportGps?, top: Float) {
     val frame = RectF(MARGIN, top, PAGE_WIDTH - MARGIN, top + MAP_HEIGHT)

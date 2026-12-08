@@ -3,7 +3,6 @@ package it.catastoitalia.cadastre
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
-import kotlin.math.min
 
 fun assessPosition(
     fix: GpsFix,
@@ -71,14 +70,22 @@ private const val MAX_FINAL_SAMPLE_GAP_MILLIS = 5_000L
 private const val MIN_SAMPLES = 3
 
 /**
- * Estimates a stationary fix from the last twenty seconds of a timed acquisition.
+ * Estimates a stationary fix over the requested acquisition window. By default
+ * the latest twenty seconds are used.
  * Distinct observations must span the acquisition. Coherent displacement across
  * the acquisition is treated as movement, including a shift between two clusters.
  * The reported radius encloses the input accuracy discs retained in the estimate.
  */
-fun refineFix(samples: List<GpsFix>, acquisitionEndedAtMillis: Long? = null): FixRefinement {
+fun refineFix(
+    samples: List<GpsFix>,
+    acquisitionEndedAtMillis: Long? = null,
+    acquisitionStartedAtMillis: Long? = null,
+): FixRefinement {
     val end = acquisitionEndedAtMillis ?: samples.maxOfOrNull { it.elapsedMillis } ?: return insufficientSamples()
-    val start = (end - FIX_REFINEMENT_MILLIS).coerceAtLeast(0)
+    val start = acquisitionStartedAtMillis ?: (end - FIX_REFINEMENT_MILLIS).coerceAtLeast(0L)
+    require(start in 0..end)
+    val minSampleSpan = if (acquisitionStartedAtMillis == null) MIN_SAMPLE_SPAN_MILLIS
+    else max(MIN_SAMPLE_SPAN_MILLIS, (end - start) / 2)
     val fixes = samples.asSequence()
         .filter { it.elapsedMillis in start..end && it.accuracyMeters <= MAX_PARCEL_GPS_ACCURACY_METERS }
         .groupBy { (it.elapsedMillis - start) / SAMPLE_INTERVAL_MILLIS }
@@ -89,7 +96,7 @@ fun refineFix(samples: List<GpsFix>, acquisitionEndedAtMillis: Long? = null): Fi
     val qualityLimit = max(15.0, medianAccuracy * 3)
     val usable = fixes.filter { it.accuracyMeters <= qualityLimit }
     if (usable.size < MIN_SAMPLES) return insufficientSamples()
-    if (usable.last().elapsedMillis - usable.first().elapsedMillis < MIN_SAMPLE_SPAN_MILLIS) {
+    if (usable.last().elapsedMillis - usable.first().elapsedMillis < minSampleSpan) {
         return FixRefinement.Rejected(FixRefinementFailure.INSUFFICIENT_TIME_SPAN)
     }
 
@@ -112,7 +119,7 @@ fun refineFix(samples: List<GpsFix>, acquisitionEndedAtMillis: Long? = null): Fi
     if (end - retained.last().fix.elapsedMillis > MAX_FINAL_SAMPLE_GAP_MILLIS) {
         return FixRefinement.Rejected(FixRefinementFailure.STALE_OBSERVATIONS)
     }
-    if (retained.last().fix.elapsedMillis - retained.first().fix.elapsedMillis < MIN_SAMPLE_SPAN_MILLIS) {
+    if (retained.last().fix.elapsedMillis - retained.first().fix.elapsedMillis < minSampleSpan) {
         return FixRefinement.Rejected(FixRefinementFailure.INSUFFICIENT_TIME_SPAN)
     }
 
@@ -128,6 +135,8 @@ fun refineFix(samples: List<GpsFix>, acquisitionEndedAtMillis: Long? = null): Fi
         totalWeight += weight
     }
     val centre = local.unproject(weightedX / totalWeight, weightedY / totalWeight)
+    // Consecutive GNSS fixes can share multipath and satellite errors. Never reduce
+    // the reported uncertainty by dividing the radius by a function of sample count.
     val radius = retained.maxOf { distanceMeters(centre, it.fix.coordinate) + it.fix.accuracyMeters }
     return FixRefinement.Success(GpsFix(centre, radius, retained.last().fix.elapsedMillis), retained.size)
 }
@@ -139,7 +148,7 @@ private data class MetricFix(val fix: GpsFix, val x: Double, val y: Double)
 private data class SampleCluster(val x: Double, val y: Double, val radius: Double)
 
 private fun showsMovement(points: List<MetricFix>): Boolean {
-    val groupSize = min(points.size / 2, max(2, points.size / 3))
+    val groupSize = max(2, points.size / 3)
     val step = (groupSize / 2).coerceAtLeast(1)
     val clusters = points.windowed(groupSize, step).map { it.cluster() }.toMutableList()
     if ((points.size - groupSize) % step != 0) clusters += points.takeLast(groupSize).cluster()

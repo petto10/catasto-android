@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.0-beta.1
+
+Prima beta di Catasto Italia. Application ID `it.catastoitalia.app`, version code 5.
+
+- Aggiornamenti dell’app da GitHub Releases, comprese alpha e beta. Controllo manuale e automatico, avanzamento del download e verifica del pacchetto prima della conferma Android.
+- Acquisizioni GNSS di 20, 60 e 120 secondi e schermata con le informazioni satellitari fornite dal dispositivo. Le stime restano indicative anche nelle modalità più lunghe.
+- Profilo operatore facoltativo con qualifiche autodichiarate, categorie di sopralluogo e filtri d’archivio. I sopralluoghi salvano il profilo associato al momento della creazione.
+- Esportazione Word modificabile e archivio ZIP selettivo dei sopralluoghi. Dichiarazioni nell’interfaccia e attribuzioni nei documenti.
+- Backup e ripristino locale con anteprima, controlli di integrità, gestione dei duplicati e protezione facoltativa con password.
+- Condizioni d’uso 2.0 e informativa privacy aggiornate per la beta.
+
 ## v0.2.2-alpha01
 
 Application ID `it.catastoitalia.app`, version code 4.

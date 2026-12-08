@@ -13,6 +13,8 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.inspector.WindowInspector
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -34,6 +36,7 @@ import it.catastoitalia.app.SurveyCoordinator
 import it.catastoitalia.app.SurveyEvent
 import it.catastoitalia.app.acceptTermsForTest
 import it.catastoitalia.app.ui.ReportOptions
+import it.catastoitalia.app.ui.ReportFormat
 import it.catastoitalia.app.ui.ReportSection
 import it.catastoitalia.app.ui.ReportTarget
 import it.catastoitalia.app.ui.SearchQuery
@@ -47,6 +50,7 @@ import it.catastoitalia.survey.SurveyFilter
 import it.catastoitalia.survey.SurveyOrigin
 import it.catastoitalia.survey.SurveyStore
 import java.io.File
+import java.util.zip.ZipFile
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineScope
@@ -163,7 +167,27 @@ class SurveyEvidenceTest {
         waitForText("Mappali · 1")
         compose.onNodeWithText("Mappali · 1").assertIsDisplayed()
         capture(evidence.resolve("sopralluogo-bizzarone.png"))
+        compose.onNodeWithTag("inspection-zip-open").performScrollTo().activate()
+        val maps = compose.onNodeWithTag("inspection-zip-include-maps")
+        maps.performScrollTo()
+        if (maps.fetchSemanticsNode().config[SemanticsProperties.ToggleableState] != ToggleableState.On) maps.activate()
+        compose.onNodeWithTag("inspection-zip-prepare").activate()
+        compose.waitUntil(30_000) { existsTag("report-consent-confirm") || existsTag("inspection-zip-share") }
+        if (existsTag("report-consent-confirm")) {
+            compose.onNodeWithTag("report-consent-responsibility").performScrollTo().activate()
+            if (existsTag("report-consent-rights")) {
+                compose.onNodeWithTag("report-consent-rights").performScrollTo().activate()
+            }
+            compose.onNodeWithTag("report-consent-confirm").activate()
+        }
+        waitForText("Archivio ZIP pronto")
+        compose.onNodeWithText("Estratti cartografici PNG · 1 file").assertIsDisplayed()
+        capture(evidence.resolve("sopralluogo-archivio-zip.png"), dialog = true)
+        compose.onNodeWithText("Annulla").activate()
         runBlocking { exportEvidence(context, evidence, withGps.id, withoutGps.id) }
+        compose.onNodeWithTag("tab-settings").activate()
+        waitForText("Profilo operatore")
+        capture(evidence.resolve("beta-impostazioni.png"))
     }
 
     private fun confirmReading() {
@@ -185,16 +209,31 @@ class SurveyEvidenceTest {
                 context, scope, snapshot = { _, _ -> null }, currentCandidates = { emptyList() },
                 nearbyBoundaries = { emptyList() }, needsConfirmation = { false }, message = {},
             )
-            val exports = listOf("relazione-rilievo-gps" to fixId, "relazione-rilievo-manuale" to manualId)
-            for ((name, id) in exports) {
+            val exports = listOf(
+                Triple("relazione-rilievo-gps.pdf", fixId, ReportFormat.PDF),
+                Triple("relazione-rilievo-manuale.pdf", manualId, ReportFormat.PDF),
+                Triple("relazione-rilievo-gps.docx", fixId, ReportFormat.DOCX),
+            )
+            for ((name, id, format) in exports) {
                 coordinator.actions.onCreateReport(ReportTarget.SavedParcel(id), ReportOptions(
                     title = "Rilievo ${if (id == fixId) "con GPS di prova" else "manuale"}",
-                    sections = setOf(ReportSection.COORDINATES, ReportSection.GPS), share = false,
+                    sections = if (format == ReportFormat.DOCX) {
+                        setOf(ReportSection.COORDINATES, ReportSection.GPS, ReportSection.CARTOGRAPHY, ReportSection.MEASUREMENTS)
+                    } else setOf(ReportSection.COORDINATES, ReportSection.GPS),
+                    share = false, format = format,
                 ))
                 val consent = withTimeout(20_000) { coordinator.state.first { it.reportConsent != null }.reportConsent }!!
                 coordinator.actions.onConfirmReportConsent(consent.token, true, true)
                 val event = withTimeout(20_000) { coordinator.events.first() } as SurveyEvent.SaveFile
-                event.file.copyTo(evidence.resolve("$name.pdf"), overwrite = true)
+                val exported = event.file.copyTo(evidence.resolve(name), overwrite = true)
+                if (format == ReportFormat.DOCX) {
+                    ZipFile(exported).use { docx ->
+                        val document = docx.getInputStream(requireNotNull(docx.getEntry("word/document.xml")))
+                            .bufferedReader().use { it.readText() }
+                        assertTrue("Dati catastali modificabili assenti", "<w:tbl>" in document && "A898" in document)
+                        assertTrue("Attribuzione assente", "Agenzia delle Entrate" in document)
+                    }
+                }
             }
         } finally {
             scope.cancel()

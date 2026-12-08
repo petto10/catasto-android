@@ -15,6 +15,7 @@ import java.util.Locale
 private val italian = Locale.ITALY
 private val timestampFormat = DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", italian)
     .withZone(ZoneId.of("Europe/Rome"))
+internal const val CADASTRAL_CREDIT = "Cartografia catastale © Agenzia delle Entrate, CC BY 4.0. Elaborazione catasto-data."
 
 /** Creates an A4 document from local snapshots. The caller owns [OutputStream] and threading. */
 object PdfReport {
@@ -22,7 +23,7 @@ object PdfReport {
         require(payload.parcels.isNotEmpty() || payload.inspectionId != null || !payload.projectName.isNullOrBlank()) {
             "Il rapporto richiede una particella o un sopralluogo."
         }
-        val pages = planReport(config.sections, payload)
+        val pages = planReport(config, payload)
         val logo = config.logo?.let { decodeImage(it, 400) }
         val document = PdfDocument()
         try {
@@ -45,10 +46,12 @@ object PdfReport {
     }
 }
 
-private fun planReport(sections: ReportSections, payload: ReportPayload): List<ReportPages.Page> {
+private fun planReport(config: ReportConfig, payload: ReportPayload): List<ReportPages.Page> {
+    val sections = config.sections
     val pages = ReportPages()
     if (payload.parcels.size != 1) {
         pages.begin("Riepilogo del sopralluogo")
+        pages.inspectionContext(config, payload)
         pages.heading("Particelle incluse")
         if (payload.parcels.isEmpty()) pages.text("Nessuna particella associata.")
         payload.parcels.forEachIndexed { index, item ->
@@ -59,6 +62,7 @@ private fun planReport(sections: ReportSections, payload: ReportPayload): List<R
     payload.parcels.forEachIndexed { index, item ->
         val label = if (payload.parcels.size > 1) "Particella ${index + 1} di ${payload.parcels.size}" else "Scheda della particella"
         pages.begin(label)
+        if (payload.parcels.size == 1) pages.inspectionContext(config, payload)
         pages.cadastralIdentity(item, sections.measurements)
         if (sections.cartography) {
             pages.heading("Estratto vettoriale indicativo")
@@ -79,6 +83,15 @@ private fun planReport(sections: ReportSections, payload: ReportPayload): List<R
         }
     }
     return pages.pages
+}
+
+private fun ReportPages.inspectionContext(config: ReportConfig, payload: ReportPayload) {
+    payload.category?.takeIf(String::isNotBlank)?.let { heading("Tipologia del sopralluogo · $it") }
+    val details = payload.operator?.details(config).orEmpty()
+    if (details.isNotEmpty()) {
+        heading("Dati dell’operatore")
+        details.forEach { (label, value) -> text("$label · $value") }
+    }
 }
 
 private fun ReportPages.projectSections(sections: ReportSections, payload: ReportPayload) {
@@ -245,7 +258,7 @@ private fun Canvas.drawHeader(config: ReportConfig, payload: ReportPayload, logo
 
 private fun Canvas.drawFooter(page: Int, total: Int) {
     drawLine(MARGIN, 779f, PAGE_WIDTH - MARGIN, 779f, stroke(Ink.rule, 0.75f))
-    putText("Cartografia catastale © Agenzia delle Entrate, CC BY 4.0. Elaborazione catasto-data.",
+    putText(CADASTRAL_CREDIT,
         MARGIN, 789f, CONTENT_WIDTH - 70f, 8f, Ink.deep)
     putText("Pagina $page di $total", PAGE_WIDTH - MARGIN - 70, 789f, 70f, 8f, Ink.deep, bold = true, right = true)
     putText("creativecommons.org/licenses/by/4.0/  ·  github.com/petto10/catasto-data",
@@ -255,7 +268,9 @@ private fun Canvas.drawFooter(page: Int, total: Int) {
 internal fun reportNumber(value: Double, decimals: Int): String =
     NumberFormat.getNumberInstance(italian).apply { maximumFractionDigits = decimals }.format(value)
 
-private fun pointText(point: Coordinate): String {
+internal fun reportDate(instant: Instant): String = timestampFormat.format(instant)
+
+internal fun pointText(point: Coordinate): String {
     val axis = NumberFormat.getNumberInstance(italian).apply {
         isGroupingUsed = false
         minimumFractionDigits = 6

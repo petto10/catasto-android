@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -29,6 +30,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import it.catastoitalia.app.TermsAcceptance
+import it.catastoitalia.app.updates.UpdatesSettingsPanel
 
 private val SearchSaver = listSaver<SearchQuery, String>(
     save = { listOf(it.municipality, it.section, it.sheet, it.parcel, it.attachment, it.development) },
@@ -425,6 +427,8 @@ internal fun SettingsScreen(
 ) {
     val map = state.mapPreferences
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    val version = remember(context) { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 13.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -445,9 +449,13 @@ internal fun SettingsScreen(
                         }
                     }
                 }
+                OperatorProfilePanel(state.survey, actions.survey)
+                InspectionCategoriesPanel(state.survey, actions.survey)
+                ReportDefaultsPanel(state.survey, actions.survey)
+                GnssSettingsPanel(state.location, actions, vibrateOnParcelChange = state.vibrateOnParcelChange)
+                UpdatesSettingsPanel()
                 Panel {
-                    Text("GPS e aggiornamenti", style = MaterialTheme.typography.titleMedium)
-                    ToggleRow("Vibrazione al cambio di particella", state.vibrateOnParcelChange, actions.onVibrate)
+                    Text("Cartografia offline", style = MaterialTheme.typography.titleMedium)
                     ToggleRow(
                         "Aggiornamenti automatici sotto Wi-Fi",
                         state.autoUpdates,
@@ -476,12 +484,13 @@ internal fun SettingsScreen(
                         LinearProgressIndicator(progress = { it.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
                     }
                 }
-                ReportDefaultsPanel(state.survey, actions.survey)
             }
-            LegalDocumentsPanel(acceptance)
+            BackupSettingsPanel(readOnly)
             DiagnosticsPanel()
+            LegalDocumentsPanel(acceptance)
             Panel {
-                Text("Privacy e attribuzioni", style = MaterialTheme.typography.titleMedium)
+                Text("Informazioni sull’app", style = MaterialTheme.typography.titleMedium)
+                version?.let { Text("Catasto Italia $it") }
                 Text("L’app non richiede un account ed elabora il GPS sul dispositivo.")
                 Text("Per caricare le mappe di base online, il fornitore riceve l’indirizzo IP e gli identificativi delle tessere richieste. Se centri la mappa sulla posizione, le tessere possono indicare la zona in cui ti trovi.")
                 CreditLink("Catasto Data · Agenzia delle Entrate, CC BY 4.0") {

@@ -22,6 +22,9 @@ import androidx.compose.ui.unit.dp
 import it.catastoitalia.app.freshAt
 import it.catastoitalia.app.readingFor
 import it.catastoitalia.app.requiresAcknowledgement
+import it.catastoitalia.survey.InspectionCategory
+import it.catastoitalia.survey.defaultInspectionCategories
+import it.catastoitalia.survey.generalInspectionCategory
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -52,11 +55,21 @@ internal fun SavedParcelEditor(item: SavedParcelInfo, onDismiss: () -> Unit, onS
 }
 
 @Composable
-internal fun InspectionEditor(initial: InspectionDraft, editing: Boolean, onDismiss: () -> Unit, onSave: (InspectionDraft) -> Unit) {
+internal fun InspectionEditor(
+    initial: InspectionDraft,
+    editing: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (InspectionDraft) -> Unit,
+    categories: List<InspectionCategory> = defaultInspectionCategories,
+) {
     var title by rememberSaveable { mutableStateOf(initial.title) }
     var description by rememberSaveable { mutableStateOf(initial.description) }
     var day by rememberSaveable { mutableStateOf(initial.date.toEpochDay()) }
     var notes by rememberSaveable { mutableStateOf(initial.notes) }
+    val initialCategory = initial.category ?: generalInspectionCategory.takeUnless { editing }
+    var categoryId by rememberSaveable { mutableStateOf(initialCategory?.id) }
+    var categoryName by rememberSaveable { mutableStateOf(initialCategory?.name) }
+    val category = categoryId?.let { id -> categoryName?.let { name -> InspectionCategory(id, name) } }
     var pickingDate by rememberSaveable { mutableStateOf(false) }
     val date = LocalDate.ofEpochDay(day)
 
@@ -67,6 +80,11 @@ internal fun InspectionEditor(initial: InspectionDraft, editing: Boolean, onDism
             DialogColumn {
                 EditorField(title, { title = it }, "Titolo", "inspection-title")
                 EditorField(description, { description = it }, "Descrizione", lines = 2)
+                Text("Tipologia di sopralluogo", style = MaterialTheme.typography.titleSmall)
+                InspectionCategoryPicker(category, categories, "Senza categoria", Modifier.testTag("inspection-category")) {
+                    categoryId = it?.id
+                    categoryName = it?.name
+                }
                 DateButton(date, "Data del sopralluogo") { pickingDate = true }
                 EditorField(notes, { notes = it }, "Annotazioni", lines = 3)
             }
@@ -75,7 +93,7 @@ internal fun InspectionEditor(initial: InspectionDraft, editing: Boolean, onDism
             TextButton(
                 enabled = title.isNotBlank(),
                 modifier = Modifier.testTag("inspection-save"),
-                onClick = { onSave(InspectionDraft(title.trim(), description.trim(), date, notes.trim())) },
+                onClick = { onSave(InspectionDraft(title.trim(), description.trim(), date, notes.trim(), category)) },
             ) { Text("Salva") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
@@ -92,19 +110,35 @@ internal fun InspectionEditor(initial: InspectionDraft, editing: Boolean, onDism
 @Composable
 internal fun ArchiveFilterDialog(
     initialOrigin: ParcelOrigin?,
-    initialSince: LocalDate?,
+    initialSince: Long?,
+    initialInspectionFilters: InspectionArchiveFilters,
+    inspectionOptions: InspectionArchiveOptions?,
     onDismiss: () -> Unit,
-    onApply: (ParcelOrigin?, LocalDate?) -> Unit,
+    onApply: (ParcelOrigin?, Long?, InspectionArchiveFilters) -> Unit,
 ) {
     var origin by rememberSaveable { mutableStateOf(initialOrigin) }
-    var since by rememberSaveable { mutableStateOf(initialSince?.toEpochDay()) }
-    var pickDate by rememberSaveable { mutableStateOf(false) }
-    val date = since?.let(LocalDate::ofEpochDay)
+    var since by rememberSaveable { mutableStateOf(initialSince) }
+    var through by rememberSaveable { mutableStateOf(initialInspectionFilters.throughDay) }
+    var categoryId by rememberSaveable { mutableStateOf(initialInspectionFilters.categoryId) }
+    var municipality by rememberSaveable { mutableStateOf(initialInspectionFilters.municipality) }
+    var operator by rememberSaveable { mutableStateOf(initialInspectionFilters.operator) }
+    var pickDate by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val first = since?.let(LocalDate::ofEpochDay)
+    val last = through?.let(LocalDate::ofEpochDay)
+    val invalidRange = inspectionOptions != null && first != null && last != null && last.isBefore(first)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Filtri archivio") },
         text = {
             DialogColumn {
+                if (inspectionOptions != null) {
+                    ArchiveFilterChoice("Categoria", categoryId, "Tutte le categorie",
+                        mapOf("" to "Senza categoria") + inspectionOptions.categories, "archive-category-filter") { categoryId = it }
+                    ArchiveFilterChoice("Comune", municipality, "Tutti i comuni",
+                        inspectionOptions.municipalities.associateWith { it }, "archive-municipality-filter") { municipality = it }
+                    ArchiveFilterChoice("Operatore", operator, "Tutti gli operatori",
+                        mapOf("" to "Senza operatore") + inspectionOptions.operators.associateWith { it }, "archive-operator-filter") { operator = it }
+                }
                 Text("Origine del riferimento", style = MaterialTheme.typography.titleSmall)
                 Column(Modifier.selectableGroup()) {
                     OptionRow("Qualsiasi", origin == null) { origin = null }
@@ -112,19 +146,47 @@ internal fun ArchiveFilterDialog(
                         OptionRow(option.label, origin == option) { origin = option }
                     }
                 }
-                DateButton(date, "A partire da") { pickDate = true }
-                if (date != null) TextButton(onClick = { since = null }) { Text("Rimuovi filtro data") }
+                DateButton(first, "A partire da") { pickDate = false }
+                if (first != null) TextButton(onClick = { since = null }) { Text("Rimuovi data iniziale") }
+                if (inspectionOptions != null) {
+                    DateButton(last, "Fino al") { pickDate = true }
+                    if (last != null) TextButton(onClick = { through = null }) { Text("Rimuovi data finale") }
+                    if (invalidRange) {
+                        Text("La data finale deve essere uguale o successiva a quella iniziale.", color = MaterialTheme.colorScheme.error)
+                    }
+                }
             }
         },
-        confirmButton = { TextButton(onClick = { onApply(origin, date) }) { Text("Applica") } },
+        confirmButton = {
+            TextButton(
+                enabled = !invalidRange,
+                onClick = { onApply(origin, since, InspectionArchiveFilters(categoryId, municipality, operator, through)) },
+                modifier = Modifier.testTag("archive-apply-filters"),
+            ) { Text("Applica") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
     )
-    if (pickDate) {
-        SurveyDatePicker(date ?: LocalDate.now(), onDismiss = { pickDate = false }, onChoose = {
-            since = it.toEpochDay()
-            pickDate = false
+    pickDate?.let { pickingLast ->
+        val initialDate = if (pickingLast) last ?: first else first ?: last
+        SurveyDatePicker(initialDate ?: LocalDate.now(), onDismiss = { pickDate = null }, onChoose = {
+            if (pickingLast) through = it.toEpochDay() else since = it.toEpochDay()
+            pickDate = null
         })
     }
+}
+
+@Composable
+private fun ArchiveFilterChoice(
+    label: String,
+    selected: String?,
+    anyLabel: String,
+    options: Map<String, String>,
+    tag: String,
+    onSelect: (String?) -> Unit,
+) {
+    val itemLabel: (String?) -> String = { id -> id?.let { options[it] ?: it } ?: anyLabel }
+    Text(label, style = MaterialTheme.typography.titleSmall)
+    CatalogChoice(itemLabel(selected), listOf<String?>(null) + options.keys, itemLabel, Modifier.testTag(tag), onSelect)
 }
 
 @Composable
@@ -133,7 +195,9 @@ internal fun CaptureReferenceDialog(
     inspections: List<InspectionInfo>,
     actions: SurveyActions,
     location: LocationStatus = LocationStatus(),
-    onSample: () -> Unit = {},
+    onSample: (GnssDuration) -> Unit = {},
+    onFinish: () -> Unit = {},
+    onMonitor: () -> Unit = {},
 ) {
     val safeSuggestion = prompt.references.firstOrNull {
         it.id == prompt.suggestedReferenceId && !it.requiresManualConfirmation
@@ -213,6 +277,8 @@ internal fun CaptureReferenceDialog(
                         ageMillis = fresh?.let { now - it.elapsedMillis },
                         location = location,
                         onSample = onSample,
+                        onFinish = onFinish,
+                        onMonitor = onMonitor,
                     )
                     if (fresh != null) {
                         ToggleRow(
@@ -303,7 +369,9 @@ private fun SurveyGpsPreview(
     cadastralId: String,
     ageMillis: Long?,
     location: LocationStatus,
-    onSample: () -> Unit,
+    onSample: (GnssDuration) -> Unit,
+    onFinish: () -> Unit,
+    onMonitor: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().testTag("survey-gps-reading"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Posizione GPS dell’operatore", style = MaterialTheme.typography.titleSmall)
@@ -319,16 +387,7 @@ private fun SurveyGpsPreview(
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        val progress = location.resampleProgress
-        if (progress != null) {
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-            Text("Acquisizione in corso · ${(progress * 20).toInt()} di 20 s", style = MaterialTheme.typography.bodySmall)
-        }
-        location.resampleResult?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        location.resampleAccuracyMetres?.let { Text("Precisione raggiunta ± ${metric(it)} m", style = MaterialTheme.typography.bodySmall) }
-        TextButton(onClick = onSample, enabled = progress == null, modifier = Modifier.testTag("survey-gps-refresh")) {
-            Text("Acquisisci per 20 secondi")
-        }
+        GnssAcquisitionControls(location, onSample, onFinish, onMonitor)
     }
 }
 
@@ -385,6 +444,7 @@ internal fun ReportOptionsDialog(
     var pickingDate by rememberSaveable { mutableStateOf(false) }
     var useDefaultLogo by rememberSaveable { mutableStateOf(true) }
     var customLogoUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var format by rememberSaveable { mutableStateOf(ReportFormat.PDF) }
     val pickLogo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             customLogoUri = uri.toString()
@@ -394,17 +454,27 @@ internal fun ReportOptionsDialog(
     val logo = customLogoUri?.let { ReportLogo.Custom(it) } ?: if (useDefaultLogo) ReportLogo.Default else ReportLogo.Omit
     val date = LocalDate.ofEpochDay(day)
     val generate: (Boolean) -> Unit = { share ->
-        actions.onCreateReport(target, draft.options(date, identifier, share, logo))
+        actions.onCreateReport(target, draft.options(date, identifier, share, logo).copy(format = format))
         onDismiss()
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Relazione PDF") },
+        title = { Text("Relazione ${format.label}") },
         text = {
             DialogColumn {
                 initial?.title?.let { Text(it, style = MaterialTheme.typography.titleSmall) }
-                Text("Le modifiche valgono per questo PDF.", style = MaterialTheme.typography.bodySmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(ReportFormat.PDF, ReportFormat.DOCX).forEach { item ->
+                        FilterChip(
+                            selected = format == item,
+                            onClick = { format = item },
+                            label = { Text(item.label) },
+                            modifier = Modifier.testTag("report-format-${item.name.lowercase()}"),
+                        )
+                    }
+                }
+                Text("Le modifiche valgono per questa relazione.", style = MaterialTheme.typography.bodySmall)
                 ReportFields(draft, { draft = it }, "report")
                 EditorField(identifier, { identifier = it }, "ID sopralluogo o relazione")
                 DateButton(date, "Data della relazione") { pickingDate = true }
@@ -417,7 +487,7 @@ internal fun ReportOptionsDialog(
                         useDefaultLogo = false
                     },
                     tag = "report-logo",
-                    removeLabel = "Ometti logo per questo PDF",
+                    removeLabel = "Ometti logo per questa relazione",
                 )
                 if (!useDefaultLogo && state.reportLogo != null) {
                     TextButton(onClick = {
@@ -434,7 +504,7 @@ internal fun ReportOptionsDialog(
                 enabled = draft.title.isNotBlank() && !state.reportInProgress,
                 onClick = { generate(true) },
                 modifier = Modifier.testTag("report-share"),
-            ) { Text("Condividi PDF") }
+            ) { Text("Condividi ${format.label}") }
         },
         dismissButton = {
             Row {
@@ -443,7 +513,7 @@ internal fun ReportOptionsDialog(
                     enabled = draft.title.isNotBlank() && !state.reportInProgress,
                     onClick = { generate(false) },
                     modifier = Modifier.testTag("report-save"),
-                ) { Text("Salva PDF") }
+                ) { Text("Salva ${format.label}") }
             }
         },
     )
@@ -546,7 +616,7 @@ private fun EditorField(
 }
 
 @Composable
-private fun DateButton(date: LocalDate?, label: String, onClick: () -> Unit) {
+internal fun DateButton(date: LocalDate?, label: String, onClick: () -> Unit) {
     OutlinedButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Icon(Icons.Outlined.CalendarToday, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
@@ -556,7 +626,7 @@ private fun DateButton(date: LocalDate?, label: String, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SurveyDatePicker(initial: LocalDate, onDismiss: () -> Unit, onChoose: (LocalDate) -> Unit) {
+internal fun SurveyDatePicker(initial: LocalDate, onDismiss: () -> Unit, onChoose: (LocalDate) -> Unit) {
     val initialMillis = initial.atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
     val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
     DatePickerDialog(
@@ -574,7 +644,7 @@ private fun SurveyDatePicker(initial: LocalDate, onDismiss: () -> Unit, onChoose
 }
 
 @Composable
-private fun DialogColumn(content: @Composable ColumnScope.() -> Unit) {
+internal fun DialogColumn(content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),

@@ -9,14 +9,20 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.GnssStatus
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.location.LocationRequest
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Surface
 import androidx.core.content.ContextCompat
+import it.catastoitalia.app.ui.GnssAvailability
+import it.catastoitalia.app.ui.GnssSnapshot
 import it.catastoitalia.cadastre.Coordinate
 import it.catastoitalia.cadastre.GpsFix
 
@@ -29,6 +35,7 @@ internal class DevicePosition(
     private val onCompassUnavailable: () -> Unit,
     private val onHeading: (Double) -> Unit,
     private val displayRotation: () -> Int,
+    private val onGnssStatus: (GnssSnapshot) -> Unit = {},
 ) : LocationListener, SensorEventListener {
     private val location = context.getSystemService(LocationManager::class.java)
     private val sensors = context.getSystemService(SensorManager::class.java)
@@ -36,11 +43,29 @@ internal class DevicePosition(
     private var declination = 0.0
     private var declinationUpdatedAt = -60_000L
     private var tracking = false
+    private var providerEnabled = false
+    private var statusRegistered = false
     private var requestedAtMillis = 0L
     private var compassEnabled = false
     private val matrix = FloatArray(9)
     private val screenMatrix = FloatArray(9)
     private val angles = FloatArray(3)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val gnssStatus = object : GnssStatus.Callback() {
+        override fun onSatelliteStatusChanged(status: GnssStatus) {
+            if (!tracking || !providerEnabled) return
+            onGnssStatus(summarizeGnss(List(status.satelliteCount) { index ->
+                SatelliteReading(
+                    status.getConstellationType(index), status.getSvid(index), status.usedInFix(index),
+                    if (status.hasCarrierFrequencyHz(index)) status.getCarrierFrequencyHz(index).toDouble() else null,
+                )
+            }))
+        }
+
+        override fun onStopped() {
+            if (tracking && providerEnabled) onGnssStatus(GnssSnapshot(GnssAvailability.WAITING_FOR_STATUS))
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun start() {
@@ -53,11 +78,24 @@ internal class DevicePosition(
         }
         try {
             val provider = LocationManager.GPS_PROVIDER
-            val enabled = location.isProviderEnabled(provider)
+            if (provider !in location.allProviders) {
+                onGpsStatus(DeviceGpsStatus.UNAVAILABLE)
+                onGnssStatus(GnssSnapshot(GnssAvailability.UNAVAILABLE))
+                return
+            }
+            providerEnabled = location.isProviderEnabled(provider)
             requestedAtMillis = SystemClock.elapsedRealtime()
-            location.requestLocationUpdates(provider, 1_000L, 0f, this, Looper.getMainLooper())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val request = LocationRequest.Builder(1_000L)
+                    .setMinUpdateIntervalMillis(1_000L)
+                    .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY).build()
+                location.requestLocationUpdates(provider, request, application.mainExecutor, this)
+            } else {
+                location.requestLocationUpdates(provider, 1_000L, 0f, this, Looper.getMainLooper())
+            }
             tracking = true
-            onGpsStatus(if (enabled) DeviceGpsStatus.SEARCHING else DeviceGpsStatus.DISABLED)
+            onGpsStatus(if (providerEnabled) DeviceGpsStatus.SEARCHING else DeviceGpsStatus.DISABLED)
+            registerStatus()
         } catch (_: SecurityException) {
             onGpsStatus(DeviceGpsStatus.PRECISE_PERMISSION_REQUIRED)
         } catch (_: IllegalArgumentException) {
@@ -68,8 +106,33 @@ internal class DevicePosition(
     fun stop() {
         if (!tracking) return
         tracking = false
+        providerEnabled = false
+        if (statusRegistered) location.unregisterGnssStatusCallback(gnssStatus)
+        statusRegistered = false
         location.removeUpdates(this)
+        onGnssStatus(GnssSnapshot())
     }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    private fun registerStatus() {
+        statusRegistered = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                location.registerGnssStatusCallback(application.mainExecutor, gnssStatus)
+            } else location.registerGnssStatusCallback(gnssStatus, mainHandler)
+        } catch (_: SecurityException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        } catch (_: UnsupportedOperationException) {
+            false
+        }
+        postStatusAvailability()
+    }
+
+    private fun postStatusAvailability() = onGnssStatus(GnssSnapshot(
+        if (providerEnabled && statusRegistered) GnssAvailability.WAITING_FOR_STATUS else GnssAvailability.UNAVAILABLE,
+    ))
 
     fun setCompass(enabled: Boolean) {
         sensors.unregisterListener(this)
@@ -85,7 +148,8 @@ internal class DevicePosition(
     }
 
     override fun onLocationChanged(value: Location) {
-        if (!tracking || !value.hasAccuracy() || !value.accuracy.isFinite() || value.accuracy <= 0f ||
+        if (!tracking || !providerEnabled || value.provider != LocationManager.GPS_PROVIDER ||
+            !value.hasAccuracy() || !value.accuracy.isFinite() || value.accuracy <= 0f ||
             value.longitude !in -180.0..180.0 || value.latitude !in -90.0..90.0 || value.elapsedRealtimeNanos < 0L
         ) return
         val now = SystemClock.elapsedRealtime()
@@ -103,13 +167,19 @@ internal class DevicePosition(
 
     override fun onProviderEnabled(provider: String) {
         if (tracking && provider == LocationManager.GPS_PROVIDER) {
+            providerEnabled = true
             requestedAtMillis = SystemClock.elapsedRealtime()
             onGpsStatus(DeviceGpsStatus.SEARCHING)
+            postStatusAvailability()
         }
     }
 
     override fun onProviderDisabled(provider: String) {
-        if (tracking && provider == LocationManager.GPS_PROVIDER) onGpsStatus(DeviceGpsStatus.DISABLED)
+        if (tracking && provider == LocationManager.GPS_PROVIDER) {
+            providerEnabled = false
+            onGpsStatus(DeviceGpsStatus.DISABLED)
+            postStatusAvailability()
+        }
     }
     @Deprecated("Deprecated in Android")
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit

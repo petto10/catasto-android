@@ -8,6 +8,8 @@ Questa informativa riguarda l’app Android distribuita dal progetto Catasto Ita
 
 - L’archivio privato conserva mappali, geometrie, sopralluoghi, annotazioni, fotografie e riferimenti catastali salvati. L’app può conservare la posizione dell’operatore e quella dello scatto, quando disponibile nei metadati della fotografia. L’originale può quindi contenere più informazioni del PDF o della copia che scegli di condividere.
 - Le letture di posizione vengono elaborate sul dispositivo per mostrare il punto, stimare la precisione e verificare la compatibilità con il contesto catastale. L’app richiede il permesso Android per le nuove letture. Puoi revocarlo nelle impostazioni di Android.
+- Lo stato GNSS mostra sul dispositivo i dati satellitari che Android espone, quali satelliti visibili o usati, costellazioni e frequenze. L’acquisizione e l’affinamento della posizione possono funzionare offline. Le letture conservate in un rilievo seguono le regole dell’archivio e delle sue esportazioni.
+- Il profilo operatore facoltativo può contenere nome, qualifica, ufficio, ente, recapito professionale e identificativi dichiarati. Un nuovo sopralluogo può conservarne una copia per le relazioni e le esportazioni successive. La modifica del profilo si applica ai nuovi sopralluoghi.
 - Restano sul dispositivo le preferenze, il logo predefinito, i dati di intestazione, la data e la versione di accettazione delle condizioni e le dichiarazioni conservate per gli elementi personalizzati. Le dichiarazioni dei singoli PDF sono richieste durante la generazione.
 - Le mappe scaricate, la cache cartografica e le copie temporanee delle esportazioni possono occupare spazio locale. L’app configura il backup Android come disabilitato.
 
@@ -17,6 +19,10 @@ L’app non richiede un account e non integra telemetria, pubblicità, monitorag
 
 L’app fotocamera chiamata da Android riceve accesso temporaneo al file dello scatto. Quando esporti un documento o apri una posizione in un navigatore, l’app scelta può ricevere i file o le coordinate necessarie. Una destinazione di salvataggio fornita da un’altra app può sincronizzare i dati secondo le impostazioni del dispositivo. Controlla contenuto e destinatario prima di condividere, soprattutto per fotografie originali, coordinate e annotazioni.
 
+I report possono essere generati in PDF e Word. Lo ZIP di un sopralluogo contiene i materiali scelti nel riepilogo di esportazione. Una fotografia originale può includere coordinate o altri metadati. Una copia con riferimenti impressi può riportare dati di rilievo. Verifica entrambe le versioni quando riduci le informazioni da condividere.
+
+Il backup può includere dati e documenti dell’archivio, profilo, fotografie, logo e preferenze. La destinazione è scelta dall’utente tramite Android. L’opzione con password protegge il file esportato. Anche un backup protetto può esporre dati a chi ne conosce la password. Il ripristino non trasferisce l’accettazione delle condizioni d’uso.
+
 ## Connessioni esterne
 
 Le connessioni dell’app ai servizi cartografici avvengono via HTTPS. I gestori ricevono l’indirizzo IP, i dati tecnici della richiesta e le informazioni indicate per ciascun servizio. Ogni fornitore gestisce i propri servizi secondo le condizioni e le informative applicabili.
@@ -24,6 +30,8 @@ Le connessioni dell’app ai servizi cartografici avvengono via HTTPS. I gestori
 ### GitHub e CDN per il catalogo e i pacchetti
 
 L’app accede alle release pubbliche di Catasto Data per il manifest e per i pacchetti richiesti. GitHub e le CDN coinvolte ricevono il percorso del manifest o dell’asset, le intestazioni HTTP e, nelle richieste parziali, l’intervallo di byte. Il nome di un pacchetto può indicare il Comune o l’area selezionata. Gli aggiornamenti automatici, se attivati, possono raggiungere questi servizi in background su reti senza limiti di dati. [Catasto Data](https://github.com/petto10/catasto-data) · [Informativa GitHub](https://docs.github.com/it/site-policy/privacy-policies/github-general-privacy-statement)
+
+La funzione Aggiornamenti controlla le release pubbliche di `petto10/catasto-android`, incluse le pre-release. Con un download richiesto dall’utente, GitHub e le CDN coinvolte ricevono le normali informazioni della richiesta HTTP e il percorso degli asset scaricati. La verifica del pacchetto Android e il confronto con la versione installata avvengono sul dispositivo. [Release dell’app](https://github.com/petto10/catasto-android/releases)
 
 ### OpenFreeMap per la base stradale
 

@@ -134,6 +134,7 @@ internal fun InspectionDetail(
     onAddParcel: () -> Unit,
     onReport: (ReportTarget) -> Unit,
     readOnly: Boolean = false,
+    zipState: InspectionZipState = InspectionZipState(),
 ) {
     var delete by rememberSaveable(inspection.id) { mutableStateOf(false) }
     var pendingRemove by remember { mutableStateOf<InspectionParcelInfo?>(null) }
@@ -143,6 +144,10 @@ internal fun InspectionDetail(
         item { PageHeader(details.title, dateLabel(details.date), onBack) }
         item {
             Panel {
+                details.category?.let { Text(it.name, style = MaterialTheme.typography.titleSmall) }
+                inspection.operatorLabel()?.let {
+                    Text("Operatore · $it", style = MaterialTheme.typography.bodyMedium)
+                }
                 if (details.description.isNotBlank()) Text(details.description)
                 if (details.notes.isNotBlank()) {
                     Text("Annotazioni", style = MaterialTheme.typography.titleSmall)
@@ -165,6 +170,7 @@ internal fun InspectionDetail(
                     },
                     onReport = { onReport(ReportTarget.Inspection(inspection.id)) },
                 )
+                InspectionZipButton(inspection, zipState, actions)
             }
         }
         item {
@@ -262,9 +268,9 @@ private fun RecordTools(onPhoto: (() -> Unit)?, onReport: () -> Unit) {
             }
         }
         OutlinedButton(onClick = onReport, modifier = Modifier.weight(1f)) {
-            Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(19.dp))
+            Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(19.dp))
             Spacer(Modifier.width(5.dp))
-            Text("Genera PDF")
+            Text("Esporta relazione")
         }
     }
 }

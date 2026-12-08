@@ -207,6 +207,42 @@ internal class PackageStore(context: Context) {
 
     private fun municipalityHome(id: MunicipalityId): File = municipalityRoot.resolve(id.region).resolve(id.area).resolve(id.code)
 
+    fun backupMaps(destination: File) = synchronized(storageLock) {
+        for (municipality in installed.value) {
+            val id = municipality.id
+            val output = destination.resolve("packages/${id.region}/${id.area}/${id.code}").apply { mkdirs() }
+            val source = checkNotNull(municipality.gpkg.parentFile)
+            for (name in listOf("catasto.gpkg", "catasto.pmtiles", "pacchetto.json", "DATA-LICENSE.md")) {
+                source.resolve(name).copyTo(output.resolve(name))
+            }
+            output.resolve("meta.json").writeText(backupMapMetadata(municipality.name, municipality.version,
+                municipality.bounds, municipality.builtAt).put("source_date", municipality.sourceDate)
+                .put("province_code", municipality.provinceCode).toString())
+        }
+        for (gps in gpsCatalogs.value) {
+            val output = destination.resolve("gps/${gps.region}").apply { mkdirs() }
+            gps.database.copyTo(output.resolve("catalog.sqlite"))
+            output.resolve("meta.json").writeText(backupMapMetadata(gps.name, gps.version, gps.bounds, gps.builtAt).toString())
+        }
+    }
+
+    fun restoreMaps(backup: VerifiedBackupMaps): BackupMapRestore = synchronized(storageLock) {
+        val municipalities = backup.municipalities.filter { (id, _, _) ->
+            installed.value.none { it.id == id } && !municipalityHome(id).resolve("current.json").exists()
+        }
+        val gps = backup.gps.filter { (region, _, _) ->
+            gpsCatalogs.value.none { it.region == region } && !gpsRoot.resolve(region).resolve("current.json").exists()
+        }
+        try {
+            for ((id, dir, pointer) in municipalities) activate(municipalityHome(id), dir, pointer)
+            for ((region, dir, pointer) in gps) activate(gpsRoot.resolve(region), dir, pointer)
+        } finally {
+            installed.value = readMunicipalities()
+            gpsCatalogs.value = readGpsCatalogs()
+        }
+        BackupMapRestore(municipalities.size, gps.size, backup.count - municipalities.size - gps.size)
+    }
+
     private fun readMunicipalities(): List<InstalledMunicipality> = buildList {
         for (region in municipalityRoot.listFiles().orEmpty()) {
             for (area in region.listFiles().orEmpty()) {

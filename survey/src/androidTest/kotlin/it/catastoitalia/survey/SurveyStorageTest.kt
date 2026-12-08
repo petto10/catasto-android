@@ -126,6 +126,27 @@ class SurveyStorageTest {
         assertEquals(locked, entries.single { it.id == photo.entryId }.fix)
     }
 
+    @Test
+    fun reopeningAndEditingInspectionsPreservesTheirOperatorSnapshots() = withArchive { store, reopen ->
+        val former = OperatorProfile("Rilevatore storico", "Geometra", "Studio", "Ufficio", "M1", "A2", "Recapito")
+        val current = former.copy(fullName = "Rilevatore attuale")
+        val category = InspectionCategory("sentieri", "Verifica sentieri")
+        val first = store.saveInspection("Scheda storica", "", 100, "", category, former)
+        val legacy = store.saveInspection("Sopralluogo senza profilo", "", 150, "")
+        val second = store.saveInspection("Scheda attuale", "", 200, "", category, current)
+
+        store.updateInspection(first.id, "Scheda storica corretta", "Descrizione", 110, "Nota", category.copy(name = "Sentieri"))
+        store.updateInspection(second.id, "Scheda attuale corretta", "", 210, "")
+        store.updateInspection(legacy.id, "Sopralluogo precedente", "", 160, "", category)
+        val persisted = reopen().inspections.value.associateBy { it.id }
+        assertEquals(former, persisted.getValue(first.id).operator)
+        assertEquals(category.copy(name = "Sentieri"), persisted.getValue(first.id).category)
+        assertEquals(current, persisted.getValue(second.id).operator)
+        assertEquals(category, persisted.getValue(second.id).category)
+        assertNull(persisted.getValue(legacy.id).operator)
+        assertEquals(category, persisted.getValue(legacy.id).category)
+    }
+
     private fun withArchive(test: suspend (SurveyStore, suspend () -> SurveyStore) -> Unit) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = context.filesDir.resolve("survey-test-${UUID.randomUUID()}")

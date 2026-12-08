@@ -70,6 +70,16 @@ class OfflinePackages(context: Context) {
 
     suspend fun refreshManifest(): PackageCatalog = withContext(Dispatchers.IO) { store.refreshManifest(AssetTransfer()) }
 
+    suspend fun exportBackupMaps(destination: java.io.File) = withContext(Dispatchers.IO) {
+        store.ready()
+        store.backupMaps(destination)
+    }
+
+    suspend fun restoreBackupMaps(backup: VerifiedBackupMaps): BackupMapRestore = withContext(Dispatchers.IO) {
+        store.ready()
+        store.commandLock.withLock { store.restoreMaps(backup) }
+    }
+
     fun estimate(target: DownloadTarget): StorageEstimate? {
         val current = catalog.value ?: return null
         val plan = store.plan(current, target) ?: return null

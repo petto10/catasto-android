@@ -25,13 +25,13 @@ internal fun ReportConsentDialogs(state: SurveyState, actions: SurveyActions) {
     val dismiss = { actions.onDismissReportConsent(prompt.token) }
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text(if (prompt.generatesPdf) "Dichiarazione di responsabilità" else "Dichiarazione sui diritti d’uso") },
+        title = { Text(if (prompt.generatesDocument) "Dichiarazione di responsabilità" else "Dichiarazione sui diritti d’uso") },
         text = {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (prompt.generatesPdf) {
+                if (prompt.generatesDocument) {
                     Text(reportResponsibility)
                     LegalCheckbox(responsibility, { responsibility = it }, reportResponsibilityConfirmation,
                         Modifier.testTag("report-consent-responsibility"))
@@ -43,10 +43,10 @@ internal fun ReportConsentDialogs(state: SurveyState, actions: SurveyActions) {
         },
         confirmButton = {
             TextButton(
-                enabled = (!prompt.requiresRights || rights) && (!prompt.generatesPdf || responsibility),
+                enabled = (!prompt.requiresRights || rights) && (!prompt.generatesDocument || responsibility),
                 onClick = { actions.onConfirmReportConsent(prompt.token, rights, responsibility) },
                 modifier = Modifier.testTag("report-consent-confirm"),
-            ) { Text(if (prompt.generatesPdf) "Genera PDF" else "Conferma") }
+            ) { Text(prompt.format?.let { "Genera ${it.label}" } ?: "Conferma") }
         },
         dismissButton = { TextButton(onClick = dismiss) { Text("Annulla") } },
     )

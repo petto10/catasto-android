@@ -18,6 +18,9 @@ import it.catastoitalia.app.ui.DownloadRegion
 import it.catastoitalia.app.ui.DownloadTarget
 import it.catastoitalia.app.ui.ExportFormat
 import it.catastoitalia.app.ui.GpsSignal
+import it.catastoitalia.app.ui.AcquisitionStatus
+import it.catastoitalia.app.ui.GnssDuration
+import it.catastoitalia.app.ui.GnssSnapshot
 import it.catastoitalia.app.ui.LocationStatus
 import it.catastoitalia.app.ui.MapPreferences
 import it.catastoitalia.app.ui.MeasureMode
@@ -32,7 +35,6 @@ import it.catastoitalia.app.ui.ScreenState
 import it.catastoitalia.app.ui.SearchQuery
 import it.catastoitalia.app.ui.ThemeMode
 import it.catastoitalia.cadastre.CadastreDatabase
-import it.catastoitalia.cadastre.FIX_REFINEMENT_MILLIS
 import it.catastoitalia.cadastre.FixRefinement
 import it.catastoitalia.cadastre.FixRefinementFailure
 import it.catastoitalia.cadastre.Coordinate
@@ -135,7 +137,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
     private val gpsQueryMutex = Mutex()
     private var lastGps: GpsFix? = null
     private var refinedSurveyFix: GpsFix? = null
-    private var pendingSurveyAcquisition = false
+    private var pendingSurveyAcquisition: GnssDuration? = null
     private var providerReady = false
     private var pendingGpsJump = false
     private var lastReliable: ReliableMatch? = null
@@ -435,24 +437,35 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         } else {
             followLocation = false
             lastReliable = null
-            pendingSurveyAcquisition = false
+            pendingSurveyAcquisition = null
             resetLocation()
             _screen.update { it.copy(location = LocationStatus()) }
         }
     }
 
-    fun startSurveyAcquisition() {
+    fun startSurveyAcquisition(duration: GnssDuration = GnssDuration.RAPID) {
         if (providerReady) {
-            resample()
+            startRefinement(duration)
         } else {
-            pendingSurveyAcquisition = true
-            if (!_screen.value.location.active) {
-                _screen.update { it.copy(location = LocationStatus(active = true, signal = GpsSignal.SEARCHING)) }
-            }
+            pendingSurveyAcquisition = duration
+            startGnssMonitoring()
+        }
+    }
+
+    fun startGnssMonitoring() {
+        if (!_screen.value.location.active) {
+            _screen.update { it.copy(location = LocationStatus(active = true, signal = GpsSignal.SEARCHING)) }
+        }
+    }
+
+    fun onGnssStatus(snapshot: GnssSnapshot) {
+        if (_screen.value.location.active) {
+            _screen.update { it.copy(location = it.location.copy(gnss = snapshot)) }
         }
     }
 
     fun surveyLocationPermissionDenied() {
+        pendingSurveyAcquisition = null
         _screen.update { it.copy(location = it.location.copy(
             signal = GpsSignal.PRECISE_PERMISSION_REQUIRED,
             message = "Posizione precisa non autorizzata. Puoi confermare il salvataggio senza GPS.",
@@ -473,18 +486,17 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 providerReady = true
                 _screen.update { it.copy(location = LocationStatus(active = true, signal = GpsSignal.SEARCHING)) }
                 expireLocationAfter(MAX_FIX_AGE_MILLIS)
-                if (pendingSurveyAcquisition) {
-                    pendingSurveyAcquisition = false
-                    resample()
-                }
+                val duration = pendingSurveyAcquisition
+                pendingSurveyAcquisition = null
+                if (duration != null) startRefinement(duration)
             }
             DeviceGpsStatus.PRECISE_PERMISSION_REQUIRED -> {
-                pendingSurveyAcquisition = false
+                pendingSurveyAcquisition = null
                 resetLocation()
                 _screen.update { it.copy(location = LocationStatus(active = true, signal = GpsSignal.PRECISE_PERMISSION_REQUIRED)) }
             }
             DeviceGpsStatus.DISABLED, DeviceGpsStatus.UNAVAILABLE -> {
-                pendingSurveyAcquisition = false
+                pendingSurveyAcquisition = null
                 resetLocation()
                 val message = if (status == DeviceGpsStatus.DISABLED) "Attiva la posizione GPS nelle impostazioni del dispositivo."
                     else "Ricevitore GPS non disponibile."
@@ -512,7 +524,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         lastGps = fix
         if (refinedSurveyFix?.covers(fix) == false) refinedSurveyFix = null
         refinementWindow?.let { window ->
-            if (fix.elapsedMillis in window.startedAt..window.endedAt) window.samples.add(fix)
+            if (fix.elapsedMillis in window.startedAt..window.effectiveEndMillis) window.samples.add(fix)
         }
         if (lastAssessment?.fix?.covers(fix) != true) clearPositionAssessment(fix)
         else _screen.update { state ->
@@ -580,20 +592,22 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 resampleResult = state.location.resampleResult,
                 resampleAccuracyMetres = state.location.resampleAccuracyMetres,
                 surveyObservation = surveyObservation(),
+                acquisition = state.location.acquisition,
+                gnss = state.location.gnss,
             ))
         }
     }
 
     private fun queryPosition(fix: GpsFix, time: Long) {
-        if (gpsJob?.isActive == true || resampleJob?.isActive == true) return
+        if (gpsJob?.isActive == true || _screen.value.location.acquisition?.finishing == true) return
         val stable = lastAssessment?.let { it.status == Reliability.RELIABLE && assessmentIsCurrent(it) } == true &&
             pendingReliable == lastReliable
-        val interval = if (stable) STATIONARY_QUERY_INTERVAL_MILLIS else FIX_QUERY_INTERVAL_MILLIS
+        val interval = if (stable || resampleJob?.isActive == true) STATIONARY_QUERY_INTERVAL_MILLIS else FIX_QUERY_INTERVAL_MILLIS
         if (time - lastPositionQuery < interval) return
         lastPositionQuery = time
         gpsJob = viewModelScope.launch {
             val assessment = position(fix) ?: return@launch
-            if (!assessmentIsCurrent(assessment) || resampleJob?.isActive == true) return@launch
+            if (!assessmentIsCurrent(assessment) || _screen.value.location.acquisition?.finishing == true) return@launch
             showAssessment(assessment)
             val nearBoundary = assessment.nearBoundary
             if (assessment.status != Reliability.RELIABLE && nearBoundary && time - lastResample >= 60_000L) resample()
@@ -634,26 +648,51 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         message(error)
     }
 
-    fun resample() {
+    fun resample() = startRefinement(GnssDuration.RAPID)
+
+    fun finishGnssAcquisition() {
+        val window = refinementWindow ?: return
+        if (window.stopAtMillis == null) {
+            window.stopAtMillis = SystemClock.elapsedRealtime().coerceIn(window.startedAt, window.endedAt)
+            _screen.update { it.copy(location = it.location.copy(acquisition = window.status(window.effectiveEndMillis, finishing = true))) }
+        }
+    }
+
+    private fun startRefinement(duration: GnssDuration) {
         if (resampleJob?.isActive == true || !_screen.value.location.active) return
         if (_screen.value.location.signal in setOf(GpsSignal.PRECISE_PERMISSION_REQUIRED, GpsSignal.UNAVAILABLE)) return
         resampleJob = viewModelScope.launch {
             lastResample = SystemClock.elapsedRealtime()
-            val window = RefinementWindow(lastResample)
+            val window = RefinementWindow(lastResample, duration)
             refinementWindow = window
             _screen.update { it.copy(location = it.location.copy(
                 resampleProgress = 0f, resampleResult = null, resampleAccuracyMetres = null,
+                acquisition = window.status(lastResample),
             )) }
             try {
-                while (true) {
-                    val elapsed = SystemClock.elapsedRealtime() - window.startedAt
-                    if (elapsed >= FIX_REFINEMENT_MILLIS) break
-                    _screen.update { it.copy(location = it.location.copy(resampleProgress = elapsed / FIX_REFINEMENT_MILLIS.toFloat(), resampleResult = null)) }
-                    delay(500)
+                while (window.stopAtMillis == null) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now >= window.endedAt) break
+                    val status = window.status(now)
+                    _screen.update { it.copy(location = it.location.copy(
+                        resampleProgress = status.elapsedMillis / duration.millis.toFloat(), acquisition = status,
+                    )) }
+                    delay(250)
                 }
+                val end = window.effectiveEndMillis
+                val stoppedEarly = end < window.endedAt
+                _screen.update { it.copy(location = it.location.copy(acquisition = window.status(end, finishing = true))) }
+                gpsJob?.cancel()
                 val observations = window.samples.toList()
-                val refinement = withContext(Dispatchers.Default) { refineFix(observations, window.endedAt) }
-                val usable = (refinement as? FixRefinement.Success)?.fix?.takeIf { estimated ->
+                val refinement = withContext(Dispatchers.Default) { refineFix(observations, end, window.startedAt) }
+                val failure = (refinement as? FixRefinement.Rejected)?.reason
+                val aggregate = (refinement as? FixRefinement.Success)?.fix
+                // An early stop can reuse a recent accepted hardware fix when there are
+                // too few compatible observations for a stationary estimate.
+                val latest = if (stoppedEarly && aggregate == null && failure != FixRefinementFailure.MOVEMENT) {
+                    observations.lastOrNull { it.elapsedMillis in (end - 5_000L)..end && it.accuracyMeters <= MAX_PARCEL_GPS_ACCURACY_METERS }
+                } else null
+                val usable = (aggregate ?: latest)?.takeIf { estimated ->
                     !pendingGpsJump && isFresh(estimated) && lastGps?.let { isFresh(it) && estimated.covers(it) } == true
                 }
                 val assessment = usable?.let { position(it) }?.takeIf(::assessmentIsCurrent)
@@ -661,25 +700,27 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                     !pendingGpsJump && isFresh(estimated) && lastGps?.let { isFresh(it) && estimated.covers(it) } == true
                 }
                 if (assessment != null) showAssessment(assessment)
-                val result = when (assessment?.status) {
-                    Reliability.RELIABLE -> "Rilevazione migliorata. Una sola particella compatibile."
-                    Reliability.CAUTION, Reliability.AMBIGUOUS ->
+                val result = when {
+                    latest != null && refinedSurveyFix != null ->
+                        "Usata l’ultima lettura GNSS valida. I campioni non bastano per una stima combinata."
+                    assessment?.status == Reliability.RELIABLE -> "Stima disponibile. Una sola particella compatibile."
+                    assessment != null ->
                         "L’incertezza persiste. Se possibile e in sicurezza, spostati verso l’interno della particella."
-                    null -> if (refinedSurveyFix != null) "Rilevazione GPS disponibile. Affidabilità catastale non valutata."
-                    else when ((refinement as? FixRefinement.Rejected)?.reason) {
-                        FixRefinementFailure.MOVEMENT -> "La posizione è cambiata durante la rilevazione. Fermati in un punto sicuro e riprova."
-                        null -> "La rilevazione GPS va ripetuta per confermare la posizione corrente."
-                        else -> "Campioni GPS insufficienti o non recenti. L’incertezza della posizione resta invariata."
-                    }
+                    refinedSurveyFix != null -> "Rilevazione GPS disponibile. Affidabilità catastale non valutata."
+                    failure == FixRefinementFailure.MOVEMENT ->
+                        "La posizione è cambiata durante la rilevazione. Fermati in un punto sicuro e riprova."
+                    failure == null -> "La rilevazione GPS va ripetuta per confermare la posizione corrente."
+                    else -> "Campioni GPS insufficienti o non recenti. L’incertezza della posizione resta invariata."
                 }
                 _screen.update { it.copy(location = it.location.copy(
                     resampleProgress = null, resampleResult = result, resampleAccuracyMetres = refinedSurveyFix?.accuracyMeters,
                     surveyObservation = surveyObservation(),
+                    acquisition = null,
                 )) }
             } finally {
                 if (refinementWindow === window) {
                     refinementWindow = null
-                    _screen.update { it.copy(location = it.location.copy(resampleProgress = null)) }
+                    _screen.update { it.copy(location = it.location.copy(resampleProgress = null, acquisition = null)) }
                 }
             }
         }
@@ -828,6 +869,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 precisionMetres = fix.accuracyMeters,
                 signal = fix.signal(),
                 borderMetres = assessment.boundaryDistanceMeters,
+                compatibilityMetres = assessment.uncertaintyRadiusMeters,
                 nearBoundary = assessment.nearBoundary,
                 certainty = certainty,
                 candidates = candidates,
@@ -1130,9 +1172,20 @@ private data class GpsPackageInventory(
     val catalogs: List<InstalledGpsCatalog>,
 )
 
-private class RefinementWindow(val startedAt: Long) {
-    val endedAt = startedAt + FIX_REFINEMENT_MILLIS
+private class RefinementWindow(val startedAt: Long, val duration: GnssDuration) {
+    val endedAt = startedAt + duration.millis
+    var stopAtMillis: Long? = null
+    val effectiveEndMillis: Long get() = stopAtMillis ?: endedAt
     val samples = mutableListOf<GpsFix>()
+
+    fun status(now: Long, finishing: Boolean = false): AcquisitionStatus {
+        val recent = samples.takeLast(8).filter { now - it.elapsedMillis in 0..10_000 }
+        val spread = recent.lastOrNull()?.takeIf { recent.size >= 3 }?.let { latest ->
+            val offsets = recent.map { distanceMeters(latest.coordinate, it.coordinate) }.sorted()
+            offsets[offsets.size / 2]
+        }
+        return AcquisitionStatus(duration, (now - startedAt).coerceIn(0L, duration.millis), samples.size, spread, finishing)
+    }
 }
 
 private fun GpsFix.signal(): GpsSignal = when {

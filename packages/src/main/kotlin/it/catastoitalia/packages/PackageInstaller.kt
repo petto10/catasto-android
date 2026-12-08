@@ -14,6 +14,17 @@ import java.util.zip.ZipFile
 private val municipalFiles = setOf("catasto.gpkg", "catasto.pmtiles", "pacchetto.json", "DATA-LICENSE.md")
 private val pmtilesSignature = byteArrayOf(80, 77, 84, 105, 108, 101, 115, 3)
 
+fun validatePmtilesBackup(file: File) {
+    if (file.length() < 127L || !file.inputStream().use { input -> pmtilesSignature.all { input.read() == it.toInt() } }) {
+        throw InvalidPackage("Archivio PMTiles v3 non valido.")
+    }
+}
+
+internal fun validateMunicipalityDatabase(file: File) =
+    validateSqlite(file, setOf("gpkg_contents", "gpkg_spatial_ref_sys", "particelle", "fogli", "rtree_particelle_geom"))
+
+internal fun validateGpsDatabase(file: File) = validateSqlite(file, setOf("municipalities", "municipality_rtree"))
+
 internal class PackageInstaller(private val store: PackageStore, private val transfer: AssetTransfer) {
     suspend fun install(
         plan: DownloadPlan,
@@ -91,11 +102,8 @@ internal class PackageInstaller(private val store: PackageStore, private val tra
             }
             val metadata = JSONObject(stage.resolve("pacchetto.json").readText())
             if (!matches(metadata, municipality)) throw InvalidPackage("Metadati incoerenti per ${municipality.name}.")
-            val map = stage.resolve("catasto.pmtiles")
-            if (!map.inputStream().use { input -> pmtilesSignature.all { input.read() == it.toInt() } }) {
-                throw InvalidPackage("Archivio PMTiles v3 non valido per ${municipality.name}.")
-            }
-            validateSqlite(stage.resolve("catasto.gpkg"), setOf("gpkg_contents", "gpkg_spatial_ref_sys", "particelle", "fogli", "rtree_particelle_geom"))
+            validatePmtilesBackup(stage.resolve("catasto.pmtiles"))
+            validateMunicipalityDatabase(stage.resolve("catasto.gpkg"))
             currentCoroutineContext().ensureActive()
             store.installMunicipality(municipality, stage, requireInstalled)
         } finally {
@@ -106,7 +114,7 @@ internal class PackageInstaller(private val store: PackageStore, private val tra
     private suspend fun installGps(file: File, step: DownloadStep.Gps, work: File) {
         val stage = work.resolve("stage-${UUID.randomUUID()}").apply { mkdirs() }
         try {
-            validateSqlite(file, setOf("municipalities", "municipality_rtree"))
+            validateGpsDatabase(file)
             currentCoroutineContext().ensureActive()
             moveAtomically(file, stage.resolve("catalog.sqlite"))
             store.installGps(step.region, step.catalog, stage)

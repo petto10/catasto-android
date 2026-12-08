@@ -55,6 +55,11 @@ internal class ReportDefaultsStore(context: Context) {
         check(preferences.edit().recordRights(key, identity).commit())
     }
 
+    fun clearImportedLogoRights() {
+        check(preferences.edit().recordRights(DEFAULT_RIGHTS_KEY, null)
+            .recordRights(SINGLE_REPORT_RIGHTS_KEY, null).commit())
+    }
+
     private fun SharedPreferences.Editor.recordRights(key: String, identity: String?): SharedPreferences.Editor =
         if (identity == null) remove(key).remove("$key-time")
         else if (preferences.getString(key, null) == identity) this

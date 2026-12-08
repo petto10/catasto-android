@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import it.catastoitalia.survey.InspectionCategory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -24,10 +25,11 @@ class SurveyScreenTest {
     @Test
     fun opensSurveyArchiveAndDispatchesInspectionDraft() {
         var saved: InspectionDraft? = null
+        val custom = InspectionCategory("fixture-category", "Verifica degli accessi")
         compose.setContent {
             CatastoTheme {
                 CatastoScreen(
-                    state = ScreenState(),
+                    state = ScreenState(survey = SurveyState(inspectionCategories = listOf(custom))),
                     actions = ScreenActions(survey = SurveyActions(onSaveInspection = { _, draft -> saved = draft })),
                 ) { modifier, shown -> if (shown) Box(modifier) }
             }
@@ -39,8 +41,38 @@ class SurveyScreenTest {
         compose.onNodeWithTag("inspection-new").performClick()
         compose.onNodeWithTag("inspection-save").assertIsNotEnabled()
         compose.onNodeWithTag("inspection-title").performTextInput("Verifica confine")
+        compose.onNodeWithTag("inspection-category").performScrollTo().performClick()
+        compose.onNodeWithText(custom.name).performClick()
         compose.onNodeWithTag("inspection-save").performClick()
-        compose.runOnIdle { assertEquals("Verifica confine", saved?.title) }
+        compose.runOnIdle {
+            assertEquals("Verifica confine", saved?.title)
+            assertEquals(custom, saved?.category)
+        }
+    }
+
+    @Test
+    fun archiveExposesCategoryFilterForHistoricalCategories() {
+        val inspected = InspectionInfo("a", InspectionDraft("Relazione da mantenere", category = InspectionCategory("storica", "Categoria storica")))
+        val excluded = InspectionInfo("b", InspectionDraft("Relazione senza categoria"))
+        compose.setContent {
+            CatastoTheme {
+                SurveyArchive(
+                    state = SurveyState(inspections = listOf(inspected, excluded)),
+                    actions = SurveyActions(),
+                    onAddParcelToInspection = {},
+                    onReport = {},
+                )
+            }
+        }
+
+        compose.onNodeWithTag("archive-inspections").performClick()
+        compose.onNodeWithText(excluded.details.title).assertIsDisplayed()
+        compose.onNodeWithTag("archive-filters").performClick()
+        compose.onNodeWithTag("archive-category-filter").performClick()
+        compose.onNodeWithText(inspected.details.category!!.name).performClick()
+        compose.onNodeWithTag("archive-apply-filters").performClick()
+        compose.onNodeWithText(inspected.details.title).assertIsDisplayed()
+        compose.onNodeWithText(excluded.details.title).assertDoesNotExist()
     }
 
     @Test

@@ -23,11 +23,13 @@ import it.catastoitalia.app.ui.BaseMap
 import it.catastoitalia.app.ui.CatastoScreen
 import it.catastoitalia.app.ui.CatastoTheme
 import it.catastoitalia.app.ui.ExportFormat
+import it.catastoitalia.app.ui.GnssDuration
 import it.catastoitalia.app.ui.MeasureMode
 import it.catastoitalia.app.ui.ParcelInfo
 import it.catastoitalia.app.ui.ScreenActions
 import it.catastoitalia.app.ui.TermsGate
 import it.catastoitalia.app.ui.ThemeMode
+import it.catastoitalia.app.updates.AppUpdateStartup
 import it.catastoitalia.map.BaseMap as NativeBaseMap
 import it.catastoitalia.map.CadastreMap
 import it.catastoitalia.photo.PhotoCaptureContract
@@ -40,11 +42,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private const val SURVEY_DOCUMENT_PATH = "survey_document_path"
+private const val GNSS_PENDING_DURATION = "gnss_pending_duration"
 
 class MainActivity : ComponentActivity() {
     private lateinit var model: CatastoViewModel
     private lateinit var device: DevicePosition
     private var documentToSave: File? = null
+    private var pendingGnssDuration: GnssDuration? = null
 
     private val cameraCapture = registerForActivityResult(PhotoCaptureContract()) {
         model.survey.receivePhoto(it)
@@ -83,7 +87,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private val requestSurveyLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (hasPreciseLocation()) model.startSurveyAcquisition()
+        val duration = pendingGnssDuration
+        pendingGnssDuration = null
+        if (hasPreciseLocation()) enableGnss(duration)
         else model.surveyLocationPermissionDenied()
     }
 
@@ -100,11 +106,15 @@ class MainActivity : ComponentActivity() {
         setTheme(R.style.Theme_CatastoItalia)
         super.onCreate(savedInstanceState)
         documentToSave = savedInstanceState?.getString(SURVEY_DOCUMENT_PATH)?.let(::File)
+        pendingGnssDuration = savedInstanceState?.getString(GNSS_PENDING_DURATION)?.let { name ->
+            GnssDuration.entries.firstOrNull { it.name == name }
+        }
         enableEdgeToEdge()
         model = ViewModelProvider(this)[CatastoViewModel::class.java]
         device = DevicePosition(
             this, model::onFix, model::onDeviceGpsStatus,
             { model.message("Bussola non disponibile su questo dispositivo.") }, model::onHeading, ::displayRotation,
+            onGnssStatus = model::onGnssStatus,
         )
 
         lifecycleScope.launch {
@@ -145,7 +155,10 @@ class MainActivity : ComponentActivity() {
             onStopLocation = { model.setLocationEnabled(false) },
             onNorth = model::north,
             onResample = model::resample,
-            onSampleSurveyGps = ::acquireSurveyPosition,
+            onSampleSurveyGps = { acquireSurveyPosition(GnssDuration.RAPID) },
+            onStartGnssAcquisition = ::acquireSurveyPosition,
+            onFinishGnssAcquisition = model::finishGnssAcquisition,
+            onMonitorGnss = { acquireSurveyPosition(null) },
             onMeasure = model::setMeasurement,
             onUndoMeasure = model::undoMeasurement,
             onClearMeasure = model::clearMeasurement,
@@ -181,6 +194,7 @@ class MainActivity : ComponentActivity() {
                     TermsGate(state, actions, model::acceptTerms)
                     return@CatastoTheme
                 }
+                AppUpdateStartup(model::message)
                 CatastoScreen(state, actions, acceptance) { modifier, mapVisible ->
                     CadastreMap(
                         modifier = modifier,
@@ -211,6 +225,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         documentToSave?.let { outState.putString(SURVEY_DOCUMENT_PATH, it.absolutePath) }
+        pendingGnssDuration?.let { outState.putString(GNSS_PENDING_DURATION, it.name) }
         super.onSaveInstanceState(outState)
     }
 
@@ -265,9 +280,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun acquireSurveyPosition() {
-        if (hasPreciseLocation()) model.startSurveyAcquisition()
-        else requestSurveyLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    private fun acquireSurveyPosition(duration: GnssDuration?) {
+        if (hasPreciseLocation()) enableGnss(duration)
+        else {
+            pendingGnssDuration = duration
+            requestSurveyLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        }
+    }
+
+    private fun enableGnss(duration: GnssDuration?) {
+        if (duration == null) model.startGnssMonitoring() else model.startSurveyAcquisition(duration)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) device.start()
     }
 
     private fun enableDownloadNotifications() {

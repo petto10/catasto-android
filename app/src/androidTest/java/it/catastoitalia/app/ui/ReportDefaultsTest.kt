@@ -128,7 +128,7 @@ class ReportDefaultsTest {
                 val scope = rememberCoroutineScope()
                 val actions = SurveyActions(
                     onSaveReportDefaults = { draft -> scope.launch { controller.saveDefaults(draft) } },
-                    onCreateReport = { _, options -> scope.launch { controller.requestPdf(options) { export = options } } },
+                    onCreateReport = { _, options -> scope.launch { controller.requestDocument(options) { export = options } } },
                     onConfirmReportConsent = { token, rights, responsibility -> scope.launch {
                         controller.confirm(token, rights, responsibility)
                     } },
@@ -155,6 +155,7 @@ class ReportDefaultsTest {
         compose.onNodeWithTag("report-consent-confirm").performClick()
         compose.waitUntil(5_000) { reportState.value.reportDefaults.office == "Ufficio catastale" }
         compose.onNodeWithText("Nuovo PDF di prova").performClick()
+        compose.onNodeWithTag("report-format-docx").performScrollTo().performClick()
         compose.onNodeWithTag("report-office").performScrollTo().assertTextContains("Ufficio catastale")
             .performTextReplacement("Ufficio solo per questa relazione")
         compose.onNodeWithTag("report-logo-remove").performScrollTo().performClick()
@@ -171,6 +172,7 @@ class ReportDefaultsTest {
             assertEquals("Ufficio solo per questa relazione", export?.office)
             assertEquals(setOf(ReportSection.GPS), export?.sections)
             assertEquals(ReportLogo.Omit, export?.logo)
+            assertEquals(ReportFormat.DOCX, export?.format)
             assertEquals(initial.copy(office = "Ufficio catastale"), ReportDefaultsStore(context).read())
             assertArrayEquals(originalLogo, store.logo.readBytes())
         }
@@ -180,6 +182,7 @@ class ReportDefaultsTest {
         waitForConsent()
         compose.onNodeWithTag("report-consent-confirm").assertIsNotEnabled()
         compose.onNodeWithTag("report-consent-rights").assertDoesNotExist()
+        assertEquals(ReportFormat.PDF, reportState.value.reportConsent?.format)
     }
 
     private fun waitForConsent() = compose.waitUntil(5_000) {

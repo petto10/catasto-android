@@ -88,6 +88,9 @@ data class LocationStatus(
     val signal: GpsSignal? = null,
     val surveyObservation: SurveyGpsObservation? = null,
     val resampleAccuracyMetres: Double? = null,
+    val gnss: GnssSnapshot = GnssSnapshot(),
+    val acquisition: AcquisitionStatus? = null,
+    val compatibilityMetres: Double? = null,
 )
 
 data class MeasurementReading(
@@ -149,6 +152,9 @@ data class ScreenActions(
     val onNorth: () -> Unit = {},
     val onResample: () -> Unit = {},
     val onSampleSurveyGps: () -> Unit = {},
+    val onStartGnssAcquisition: (GnssDuration) -> Unit = { onSampleSurveyGps() },
+    val onFinishGnssAcquisition: () -> Unit = {},
+    val onMonitorGnss: () -> Unit = {},
     val onMeasure: (MeasureMode) -> Unit = {},
     val onUndoMeasure: () -> Unit = {},
     val onClearMeasure: () -> Unit = {},

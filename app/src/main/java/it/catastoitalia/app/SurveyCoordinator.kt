@@ -13,8 +13,13 @@ import it.catastoitalia.app.ui.InspectionDraft
 import it.catastoitalia.app.ui.InspectionInfo
 import it.catastoitalia.app.ui.InspectionParcelInfo
 import it.catastoitalia.app.ui.InspectionPhotoInfo
+import it.catastoitalia.app.ui.DEFAULT_INSPECTION_ZIP
+import it.catastoitalia.app.ui.InspectionZipPart
+import it.catastoitalia.app.ui.InspectionZipReady
+import it.catastoitalia.app.ui.InspectionZipState
 import it.catastoitalia.app.ui.ParcelInfo
 import it.catastoitalia.app.ui.ParcelOrigin
+import it.catastoitalia.app.ui.ReportFormat
 import it.catastoitalia.app.ui.ReportOptions
 import it.catastoitalia.app.ui.ReportSection
 import it.catastoitalia.app.ui.ReportTarget
@@ -25,17 +30,21 @@ import it.catastoitalia.app.ui.SurveyState
 import it.catastoitalia.cadastre.Polygon
 import it.catastoitalia.photo.PhotoStamp
 import it.catastoitalia.photo.SurveyPhotoStore
+import it.catastoitalia.report.DocxReport
 import it.catastoitalia.report.PdfReport
 import it.catastoitalia.report.ReportConfig
 import it.catastoitalia.report.ReportImage
+import it.catastoitalia.report.ReportOperator
 import it.catastoitalia.report.ReportPayload
 import it.catastoitalia.report.ReportSections
 import it.catastoitalia.survey.PendingCapture
 import it.catastoitalia.survey.SurveyEntry
 import it.catastoitalia.survey.SurveyFix
+import it.catastoitalia.survey.SurveyInspection
 import it.catastoitalia.survey.SurveyParcel
 import it.catastoitalia.survey.SurveyPhoto
 import it.catastoitalia.survey.SurveyStore
+import it.catastoitalia.survey.generalInspectionCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,11 +81,18 @@ internal class SurveyCoordinator(
 ) {
     private val storage = SurveyStore(context)
     private val camera = SurveyPhotoStore(context)
+    private val operatorStore = OperatorProfileStore(context)
+    private val categoryStore = CustomCategoryStore(context)
     private val reportDefaults = ReportDefaultsStore(context)
+    private val zipPreferences = context.getSharedPreferences("catasto", Context.MODE_PRIVATE)
     private val output = File(context.cacheDir, "survey-export")
     private val _state = MutableStateFlow(SurveyState(
         reportDefaults = reportDefaults.read(),
         reportLogo = reportDefaults.logoInfo(),
+        inspectionZip = InspectionZipState(selections = zipPreferences.getStringSet("inspection_zip_parts", null)
+            ?.mapNotNull { name -> InspectionZipPart.entries.firstOrNull { it.name == name } }
+            ?.toSet()?.takeUnless { it.isEmpty() } ?: DEFAULT_INSPECTION_ZIP),
+        offerOperatorSetup = operatorStore.offerSetup,
     ))
     private val reportConsent = ReportConsentController(context, reportDefaults, output, _state)
     val state = _state.asStateFlow()
@@ -85,8 +101,18 @@ internal class SurveyCoordinator(
     private var choices: Map<String, CaptureChoice> = emptyMap()
     private var preparingReference = false
     private var completingPhoto = false
+    private var preparedInspectionZip: Pair<String, File>? = null
 
     init {
+        scope.launch {
+            combine(operatorStore.changes, categoryStore.changes) { _, _ -> Unit }.collect {
+                val draft = operatorStore.read()
+                val confirmed = operatorStore.effective()
+                val categories = categoryStore.categories()
+                _state.update { state -> state.copy(operatorDraft = draft, operatorProfile = confirmed,
+                    offerOperatorSetup = operatorStore.offerSetup, inspectionCategories = categories) }
+            }
+        }
         scope.launch {
             combine(storage.archive, storage.pending) { archive, pending -> archive to pending }
                 .collect { (archive, pending) ->
@@ -98,9 +124,14 @@ internal class SurveyCoordinator(
                         InspectionInfo(
                             inspection.id,
                             InspectionDraft(inspection.title, inspection.description,
-                                Instant.ofEpochMilli(inspection.dateMillis).atZone(ZoneId.systemDefault()).toLocalDate(), inspection.notes),
+                                Instant.ofEpochMilli(inspection.dateMillis).atZone(ZoneId.systemDefault()).toLocalDate(),
+                                inspection.notes, inspection.category),
                             inspection.entries.map { InspectionParcelInfo(it.id, it.snapshot().display()) },
                             inspection.photos.mapNotNull(::photoInfo),
+                            inspection.operator,
+                            hasArchivedGeometry = inspection.entries.any { it.parcel.hasArchivedGeometry },
+                            hasArchivedCoordinates = inspection.entries.any { it.fix != null || it.parcel.latitude != null } ||
+                                inspection.photos.any { it.selectionFix != null || it.shotFix != null },
                         )
                     }
                     val canRecover = pending?.let { storage.fileForOriginal(it).length() > 0L } == true
@@ -110,7 +141,7 @@ internal class SurveyCoordinator(
                     }
                 }
         }
-        perform("Lettura delle preferenze del PDF non riuscita.", reportConsent::initialize)
+        perform("Lettura delle preferenze delle relazioni non riuscita.", reportConsent::initialize)
         scope.launch(Dispatchers.IO) {
             output.listFiles().orEmpty().filter {
                 System.currentTimeMillis() - it.lastModified() > 7 * 24 * 60 * 60 * 1000L
@@ -126,6 +157,9 @@ internal class SurveyCoordinator(
         onDeleteSavedParcel = { id -> perform("Eliminazione del mappale non riuscita.") { storage.deleteEntry(id) } },
         onShareSavedParcel = { id -> shareSaved(id) },
         onExportSavedParcel = { id, format -> exportSaved(id, format) },
+        onPrepareInspectionZip = ::requestInspectionZip,
+        onSendInspectionZip = ::sendInspectionZip,
+        onDismissInspectionZip = ::discardInspectionZip,
         onSaveInspection = { id, draft -> saveInspection(id, draft) },
         onDeleteInspection = { id -> perform("Eliminazione del sopralluogo non riuscita.") { storage.deleteInspection(id) } },
         onAddInspectionParcel = { id, parcel, origin ->
@@ -143,23 +177,35 @@ internal class SurveyCoordinator(
         onSharePhoto = { _, id -> sharePhoto(id, original = false) },
         onShareOriginalPhoto = { id -> sharePhoto(id, original = true) },
         onClearReportLogo = { perform("Rimozione del logo non riuscita.", reportConsent::clearLogo) },
-        onSaveReportDefaults = { defaults -> perform("Salvataggio delle preferenze del PDF non riuscito.") {
+        onSaveReportDefaults = { defaults -> perform("Salvataggio delle preferenze delle relazioni non riuscito.") {
             reportConsent.saveDefaults(defaults)
         } },
         onAuthorizeReportDefaults = { perform("Registrazione della dichiarazione non riuscita.", reportConsent::authorizeDefaults) },
         onCreateReport = ::requestReport,
-        onConfirmReportConsent = { token, rights, responsibility -> perform("Operazione relativa al PDF non riuscita.") {
+        onConfirmReportConsent = { token, rights, responsibility -> perform("Conferma per l’esportazione non riuscita.") {
             reportConsent.confirm(token, rights, responsibility)
         } },
         onDismissReportConsent = { token -> perform("Chiusura della dichiarazione non riuscita.") {
             reportConsent.dismiss(token)
         } },
+        onSaveOperatorProfile = { profile, declared -> perform("Salvataggio del profilo non riuscito.") {
+            withContext(Dispatchers.IO) { operatorStore.save(profile, declared) }
+        } },
+        onSkipOperatorSetup = { perform("Salvataggio della preferenza non riuscito.") {
+            withContext(Dispatchers.IO) { operatorStore.skip() }
+        } },
+        onSaveInspectionCategory = { id, name -> perform("Categoria non salvata. Verifica che il nome sia univoco.") {
+            withContext(Dispatchers.IO) { categoryStore.save(id, name) }
+        } },
+        onDeleteInspectionCategory = { id -> perform("Rimozione della categoria non riuscita.") {
+            withContext(Dispatchers.IO) { categoryStore.remove(id) }
+        } },
     )
 
     private fun saveInspection(id: String?, draft: InspectionDraft) = perform("Salvataggio del sopralluogo non riuscito.") {
         val date = draft.date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        if (id == null) storage.saveInspection(draft.title, draft.description, date, draft.notes)
-        else storage.updateInspection(id, draft.title, draft.description, date, draft.notes)
+        if (id == null) storage.saveInspection(draft.title, draft.description, date, draft.notes, draft.category, operatorStore.effective())
+        else storage.updateInspection(id, draft.title, draft.description, date, draft.notes, draft.category)
     }
 
     private fun prepareCapture(start: CaptureStart, purpose: SurveySavePurpose = SurveySavePurpose.PHOTO) = perform("Impossibile preparare il riferimento catastale.") {
@@ -250,7 +296,7 @@ internal class SurveyCoordinator(
         try {
             val newTitle = confirmation.newInspectionTitle?.trim()?.takeIf(String::isNotEmpty)
             val inspectionId = prompt.inspectionId ?: confirmation.inspectionId ?: newTitle?.let {
-                storage.saveInspection(it, "", System.currentTimeMillis(), "").id
+                storage.saveInspection(it, "", System.currentTimeMillis(), "", generalInspectionCategory, operatorStore.effective()).id
             }
             val pending = if (choice.usesLiveGps) storage.prepareNewCapture(reference.parcel, reference.origin, reference.fix, inspectionId)
             else storage.prepareCapture(reference.parcel, reference.origin, reference.fix, choice.entryId, inspectionId)
@@ -354,78 +400,171 @@ internal class SurveyCoordinator(
         reportConsent.importLogo(uri)
     }
 
-    private fun requestReport(target: ReportTarget, options: ReportOptions) = perform("Preparazione del PDF non riuscita.") {
-        reportConsent.requestPdf(options) { logoFile -> createApprovedReport(target, options, logoFile) }
+    private fun requestInspectionZip(id: String, selected: Set<InspectionZipPart>) = perform("Preparazione dell’archivio ZIP non riuscita.") {
+        val current = _state.value
+        if (selected.isEmpty() || current.inspectionZip.preparingInspection != null ||
+            current.inspectionZip.ready != null || current.reportInProgress || current.reportConsent != null
+        ) return@perform
+        val inspection = requireNotNull(storage.archive.value.inspections.firstOrNull { it.id == id })
+        val parts = selected.toSet()
+        if (InspectionZipPart.PDF !in parts && InspectionZipPart.DOCX !in parts) {
+            prepareInspectionZip(inspection, parts, null, null)
+            return@perform
+        }
+        val report = _state.value.reportDefaults.options(
+            date = Instant.ofEpochMilli(inspection.dateMillis).atZone(ZoneId.systemDefault()).toLocalDate(),
+            identifier = inspection.id,
+            share = false,
+        )
+        val options = report.copy(format = ReportFormat.ZIP, sections = report.sections.filterTo(mutableSetOf()) { section ->
+            when (section) {
+                ReportSection.PHOTOS -> false
+                ReportSection.GPS -> InspectionZipPart.GPS in parts
+                ReportSection.CARTOGRAPHY -> InspectionZipPart.MAPS in parts
+                else -> true
+            }
+        })
+        reportConsent.requestDocument(options) { logo -> prepareInspectionZip(inspection, parts, options, logo) }
+    }
+
+    private suspend fun prepareInspectionZip(inspection: SurveyInspection, parts: Set<InspectionZipPart>, options: ReportOptions?, logo: File?) {
+        if (_state.value.inspectionZip.preparingInspection != null || preparedInspectionZip != null) return
+        _state.update { it.copy(inspectionZip = it.inspectionZip.copy(preparingInspection = inspection.id)) }
+        try {
+            val name = "Sopralluogo-${inspection.title.safeZipName()}-${inspection.id.take(8).safeZipName()}.zip"
+            val material = options?.let { reportMaterial(ReportTarget.Inspection(inspection.id), it, logo, inspection) }
+            var contents = emptyMap<InspectionZipPart, Int>()
+            val file = generatedFile(name) { stream ->
+                contents = InspectionZip.write(stream, inspection, parts, material,
+                    storage::fileForOriginal, storage::fileForStamped, nearbyBoundaries)
+            }
+            val token = UUID.randomUUID().toString()
+            preparedInspectionZip = token to file
+            zipPreferences.edit().putStringSet("inspection_zip_parts", parts.mapTo(mutableSetOf()) { it.name }).apply()
+            _state.update { it.copy(inspectionZip = InspectionZipState(
+                selections = parts, ready = InspectionZipReady(token, inspection.title, file.length(), contents),
+            )) }
+        } finally {
+            _state.update { it.copy(inspectionZip = it.inspectionZip.copy(preparingInspection = null)) }
+        }
+    }
+
+    private fun sendInspectionZip(token: String, share: Boolean) = perform("Apertura dell’archivio ZIP non riuscita.") {
+        val file = preparedInspectionZip?.takeIf { it.first == token }?.second ?: return@perform
+        check(file.isFile)
+        val event = if (share) SurveyEvent.ShareFile("Condividi sopralluogo", "application/zip", uriFor(file))
+        else SurveyEvent.SaveFile(file.name, "application/zip", file)
+        preparedInspectionZip = null
+        _state.update { it.copy(inspectionZip = it.inspectionZip.copy(ready = null)) }
+        outbound.send(event)
+    }
+
+    private fun discardInspectionZip(token: String) = perform("Chiusura dell’archivio ZIP non riuscita.") {
+        val file = preparedInspectionZip?.takeIf { it.first == token }?.second ?: return@perform
+        preparedInspectionZip = null
+        _state.update { it.copy(inspectionZip = it.inspectionZip.copy(ready = null)) }
+        withContext(Dispatchers.IO) { file.parentFile?.deleteRecursively() }
+    }
+
+    private fun requestReport(target: ReportTarget, options: ReportOptions) = perform("Preparazione della relazione non riuscita.") {
+        require(options.format != ReportFormat.ZIP)
+        reportConsent.requestDocument(options) { logoFile -> createApprovedReport(target, options, logoFile) }
     }
 
     private suspend fun createApprovedReport(target: ReportTarget, options: ReportOptions, logoFile: File?) {
         _state.update { it.copy(reportInProgress = true) }
         try {
-            val archive = storage.archive.value
-            val inspectionId = when (target) {
-                is ReportTarget.Inspection -> target.id
-                is ReportTarget.InspectionParcel -> target.inspectionId
-                is ReportTarget.CurrentParcel, is ReportTarget.SavedParcel -> null
+            val (config, payload) = reportMaterial(target, options, logoFile)
+            val (extension, mime) = when (options.format) {
+                ReportFormat.PDF -> "pdf" to "application/pdf"
+                ReportFormat.DOCX -> "docx" to DocxReport.MIME_TYPE
+                ReportFormat.ZIP -> error("Formato della relazione non valido.")
             }
-            val inspection = inspectionId?.let { id -> requireNotNull(archive.inspections.firstOrNull { it.id == id }) }
-            val entries = when (target) {
-                is ReportTarget.Inspection -> requireNotNull(inspection).entries
-                is ReportTarget.InspectionParcel -> listOf(requireNotNull(inspection?.entries?.firstOrNull { it.id == target.parcelId }))
-                is ReportTarget.SavedParcel -> listOf(entry(target.id))
-                is ReportTarget.CurrentParcel -> emptyList()
-            }
-            val current = (target as? ReportTarget.CurrentParcel)?.let { requireSnapshot(it.parcel, it.origin) }
-            val reportId = options.identifier.ifBlank { inspection?.id ?: entries.singleOrNull()?.id ?: UUID.randomUUID().toString() }
-            val name = "Catasto-${reportId.filePart()}.pdf"
+            val name = "Catasto-${requireNotNull(payload.reportId).filePart()}.$extension"
             val file = generatedFile(name) { stream ->
-                val sections = options.sections
-                val date = options.date.atStartOfDay(ZoneId.systemDefault()).toInstant()
-                val reportParcels = if (current != null) listOf(current.forReport(
-                    nearby = if (ReportSection.CARTOGRAPHY in sections) nearbyBoundaries(current.parcel) else emptyList(),
-                )) else entries.map { entry ->
-                    val images = if (ReportSection.PHOTOS in sections) {
-                        val allowed = if (inspection != null) entry.photos.filter { it.inspectionId == null || it.inspectionId == inspection.id } else entry.photos
-                        allowed.mapNotNull { photo ->
-                            val file = if (ReportSection.GPS in sections && ReportSection.COORDINATES in sections)
-                                storage.fileForStamped(photo) else storage.fileForOriginal(photo)
-                            file.takeIf(File::isFile)?.let(photo::forReport)
-                        }
-                    } else emptyList()
-                    entry.snapshot().forReport(entry.notes, images,
-                        nearby = if (ReportSection.CARTOGRAPHY in sections) nearbyBoundaries(entry.parcel) else emptyList())
+                when (options.format) {
+                    ReportFormat.PDF -> PdfReport.generate(stream, config, payload)
+                    ReportFormat.DOCX -> DocxReport.generate(stream, config, payload)
+                    ReportFormat.ZIP -> error("Formato della relazione non valido.")
                 }
-                require(reportParcels.isNotEmpty())
-                PdfReport.generate(stream, ReportConfig(
-                    title = options.title,
-                    studio = options.studio,
-                    office = options.office,
-                    professional = options.surveyor,
-                    header = options.header,
-                    logo = logoFile?.let { file -> ReportImage { file.inputStream() } },
-                    sections = ReportSections(
-                        cartography = ReportSection.CARTOGRAPHY in sections,
-                        coordinates = ReportSection.COORDINATES in sections,
-                        gps = ReportSection.GPS in sections,
-                        measurements = ReportSection.MEASUREMENTS in sections,
-                        notes = ReportSection.NOTES in sections,
-                        photos = ReportSection.PHOTOS in sections,
-                        qrCode = ReportSection.QR in sections,
-                        signature = ReportSection.SIGNATURE in sections,
-                    ),
-                ), ReportPayload(
-                    parcels = reportParcels,
-                    projectName = inspection?.title,
-                    notes = listOfNotNull(inspection?.description, inspection?.notes).filter(String::isNotBlank).joinToString("\n"),
-                    reportId = reportId,
-                    inspectionId = inspection?.id,
-                    inspectionDate = date,
-                ))
             }
-            if (options.share) outbound.send(SurveyEvent.ShareFile(options.title, "application/pdf", uriFor(file)))
-            else outbound.send(SurveyEvent.SaveFile(name, "application/pdf", file))
+            if (options.share) outbound.send(SurveyEvent.ShareFile(options.title, mime, uriFor(file)))
+            else outbound.send(SurveyEvent.SaveFile(name, mime, file))
         } finally {
             _state.update { it.copy(reportInProgress = false) }
         }
+    }
+
+    private suspend fun reportMaterial(
+        target: ReportTarget,
+        options: ReportOptions,
+        logoFile: File?,
+        inspectionSnapshot: SurveyInspection? = null,
+    ): Pair<ReportConfig, ReportPayload> = withContext(Dispatchers.IO) {
+        val archive = storage.archive.value
+        val inspectionId = when (target) {
+            is ReportTarget.Inspection -> target.id
+            is ReportTarget.InspectionParcel -> target.inspectionId
+            is ReportTarget.CurrentParcel, is ReportTarget.SavedParcel -> null
+        }
+        val inspection = inspectionId?.let { id ->
+            requireNotNull(inspectionSnapshot?.takeIf { it.id == id } ?: archive.inspections.firstOrNull { it.id == id })
+        }
+        val entries = when (target) {
+            is ReportTarget.Inspection -> requireNotNull(inspection).entries
+            is ReportTarget.InspectionParcel -> listOf(requireNotNull(inspection?.entries?.firstOrNull { it.id == target.parcelId }))
+            is ReportTarget.SavedParcel -> listOf(entry(target.id))
+            is ReportTarget.CurrentParcel -> emptyList()
+        }
+        val current = (target as? ReportTarget.CurrentParcel)?.let { requireSnapshot(it.parcel, it.origin) }
+        val reportId = options.identifier.ifBlank { inspection?.id ?: entries.singleOrNull()?.id ?: UUID.randomUUID().toString() }
+        val sections = options.sections
+        val reportParcels = if (current != null) listOf(current.forReport(
+            nearby = if (ReportSection.CARTOGRAPHY in sections) nearbyBoundaries(current.parcel) else emptyList(),
+        )) else entries.map { entry ->
+            val images = if (ReportSection.PHOTOS in sections) {
+                val allowed = if (inspection != null) entry.photos.filter { it.inspectionId == null || it.inspectionId == inspection.id } else entry.photos
+                allowed.mapNotNull { photo ->
+                    val file = if (ReportSection.GPS in sections && ReportSection.COORDINATES in sections)
+                        storage.fileForStamped(photo) else storage.fileForOriginal(photo)
+                    file.takeIf(File::isFile)?.let(photo::forReport)
+                }
+            } else emptyList()
+            entry.snapshot().forReport(entry.notes, images,
+                nearby = if (ReportSection.CARTOGRAPHY in sections) nearbyBoundaries(entry.parcel) else emptyList())
+        }
+        val operator = if (inspection != null) inspection.operator else operatorStore.effective()
+        val config = ReportConfig(
+            title = options.title,
+            studio = options.studio,
+            office = options.office,
+            professional = options.surveyor,
+            header = options.header,
+            logo = logoFile?.let { file -> ReportImage { file.inputStream() } },
+            sections = ReportSections(
+                cartography = ReportSection.CARTOGRAPHY in sections,
+                coordinates = ReportSection.COORDINATES in sections,
+                gps = ReportSection.GPS in sections,
+                measurements = ReportSection.MEASUREMENTS in sections,
+                notes = ReportSection.NOTES in sections,
+                photos = ReportSection.PHOTOS in sections,
+                qrCode = ReportSection.QR in sections,
+                signature = ReportSection.SIGNATURE in sections,
+            ),
+        )
+        val payload = ReportPayload(
+            parcels = reportParcels,
+            projectName = inspection?.title,
+            notes = listOfNotNull(inspection?.description, inspection?.notes).filter(String::isNotBlank).joinToString("\n"),
+            reportId = reportId,
+            inspectionId = inspection?.id,
+            inspectionDate = options.date.atStartOfDay(ZoneId.systemDefault()).toInstant(),
+            category = inspection?.category?.name,
+            operator = operator?.let {
+                ReportOperator(it.fullName, it.qualification, it.organization, it.office, it.employeeId, it.registration, it.contact)
+            },
+        )
+        config to payload
     }
 
     suspend fun writeExport(file: File, destination: Uri) {
