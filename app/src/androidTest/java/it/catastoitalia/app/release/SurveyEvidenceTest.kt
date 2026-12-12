@@ -229,19 +229,25 @@ class SurveyEvidenceTest {
         assertEquals(exif.longitude, requireNotNull(markers[ids[0]]).point.longitude, 1e-8)
         assertEquals(offset.latitude, requireNotNull(markers[ids[1]]).point.latitude, 1e-8)
         assertTrue(requireNotNull(markers[ids[1]]).estimated)
+        compose.runOnIdle { model.closeParcel() }
         compose.waitUntil(20_000) {
             compose.runOnIdle {
                 var idsInMap: Set<String> = emptySet()
+                var idsWithNumber: Set<String> = emptySet()
                 compose.activity.window.decorView.findNativeMapView()?.getMapAsync { map ->
                     val points = listOf(exif, offset).map { map.projection.toScreenLocation(LatLng(it.latitude, it.longitude)) }
                     val bounds = RectF(points.minOf { it.x } - 28, points.minOf { it.y } - 28,
                         points.maxOf { it.x } + 28, points.maxOf { it.y } + 28)
                     idsInMap = map.queryRenderedFeatures(bounds, "inspection-photo-points")
                         .flatMap { it.getStringProperty("photos").split(',') }.toSet()
+                    idsWithNumber = map.queryRenderedFeatures(bounds, "inspection-photo-numbers")
+                        .filter { feature -> feature.getStringProperty("number").toIntOrNull() != null }
+                        .flatMap { it.getStringProperty("photos").split(',') }.toSet()
                 }
-                ids.take(2).all(idsInMap::contains)
+                ids.take(2).all { it in idsInMap && it in idsWithNumber }
             }
         }
+        compose.waitUntil(12_000) { !existsText("Mappale salvato nell’archivio.") }
         capture(evidence.resolve("sopralluogo-attivo.png"))
         compose.onNodeWithTag("active-inspection-options").activate()
         compose.onNodeWithTag("active-inspection-pause").activate()

@@ -3,12 +3,18 @@ package it.catastoitalia.map
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.View
 import androidx.compose.runtime.Composable
@@ -377,6 +383,7 @@ private class HostedMapView(
 private class LiveStyle(val style: Style, configuration: MapStyle) {
     private val sources = CadastralSources(style, configuration.dark, configuration.baseMap == BaseMap.SATELLITE)
     private var previous: MapContent? = null
+    private var photoImages: Set<String> = emptySet()
 
     fun update(content: MapContent, nearby: List<MapPackage>) {
         sources.update(nearby, content.parcels)
@@ -389,13 +396,44 @@ private class LiveStyle(val style: Style, configuration: MapStyle) {
             style.getSourceAs<GeoJsonSource>(SELECTION_SOURCE)?.setGeoJson(geometry)
         }
         if (old?.gps != content.gps) style.getSourceAs<GeoJsonSource>(GPS_SOURCE)?.setGeoJson(content.gps.geoJson())
-        if (old?.photos != content.photos) style.getSourceAs<GeoJsonSource>(PHOTO_SOURCE)?.setGeoJson(photoGeoJson(content.photos))
+        if (old?.photos != content.photos) updatePhotos(content.photos)
         if (old?.measurement != content.measurement || old.closeMeasurement != content.closeMeasurement) {
             style.getSourceAs<GeoJsonSource>(MEASUREMENT_SOURCE)
                 ?.setGeoJson(measurementGeoJson(content.measurement, content.closeMeasurement))
         }
         previous = content
     }
+
+    private fun updatePhotos(photos: List<MapPhoto>) {
+        val source = style.getSourceAs<GeoJsonSource>(PHOTO_SOURCE) ?: return
+        val markers = photoMarkers(photos)
+        val numbers = markers.associate { it.imageId to it.number }
+        for ((id, number) in numbers) {
+            if (id in photoImages) continue
+            val bitmap = photoNumberBitmap(number)
+            try {
+                style.addImage(id, bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        source.setGeoJson(photoGeoJson(markers))
+        (photoImages - numbers.keys).forEach(style::removeImage)
+        photoImages = numbers.keys
+    }
+}
+
+private fun photoNumberBitmap(number: String): Bitmap = Bitmap.createBitmap(48, 36, Bitmap.Config.ARGB_8888).apply {
+    density = DisplayMetrics.DENSITY_XHIGH
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+        textSize = 23f
+        val measured = measureText(number)
+        if (measured > 44f) textSize *= 44f / measured
+    }
+    Canvas(this).drawText(number, width / 2f, (height - paint.ascent() - paint.descent()) / 2f, paint)
 }
 
 private data class ViewArea(val bounds: MapBounds, val camera: MapCamera)

@@ -79,16 +79,23 @@ internal fun measurementGeoJson(points: List<MapPoint>, closed: Boolean): String
     return featureCollection(features)
 }
 
-internal fun photoGeoJson(photos: List<MapPhoto>): String {
-    if (photos.isEmpty()) return EMPTY_COLLECTION
+internal data class PhotoMarker(val point: MapPoint, val photos: List<MapPhoto>) {
+    val number = photos.first().number.toString() + if (photos.size > 1) "+" else ""
+    val imageId = "inspection-photo-number-$number"
+}
+
+internal fun photoMarkers(photos: List<MapPhoto>): List<PhotoMarker> =
+    photos.groupBy(MapPhoto::point).map { (point, atPoint) -> PhotoMarker(point, atPoint) }
+
+internal fun photoGeoJson(markers: List<PhotoMarker>): String {
+    if (markers.isEmpty()) return EMPTY_COLLECTION
     val features = JSONArray()
-    for ((point, atPoint) in photos.groupBy(MapPhoto::point)) {
-        val number = atPoint.singleOrNull()?.number?.toString() ?: "${atPoint.first().number}+"
+    for (marker in markers) {
         features.put(jsonObject(
             "type" to "Feature",
-            "geometry" to jsonObject("type" to "Point", "coordinates" to point.toJson()),
-            "properties" to jsonObject("number" to number, "photos" to atPoint.joinToString(",") { it.id },
-                "estimated" to atPoint.all(MapPhoto::estimated)),
+            "geometry" to jsonObject("type" to "Point", "coordinates" to marker.point.toJson()),
+            "properties" to jsonObject("number" to marker.number, "number_image" to marker.imageId,
+                "photos" to marker.photos.joinToString(",") { it.id }, "estimated" to marker.photos.all(MapPhoto::estimated)),
         ))
     }
     return featureCollection(features)
