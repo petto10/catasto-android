@@ -1,5 +1,6 @@
 package it.catastoitalia.survey
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun SurveyParcel.encode(): String = JSONObject()
@@ -77,3 +78,21 @@ fun decodeOperatorProfile(text: String): OperatorProfile = JSONObject(text).run 
 private fun JSONObject.stringOrNull(key: String) = if (isNull(key)) null else getString(key)
 
 private fun JSONObject.doubleOrNull(key: String) = if (isNull(key)) null else getDouble(key)
+
+internal fun List<PhotoAssociationCorrection>.encodeCorrections(): String? = takeIf { it.isNotEmpty() }?.let { corrections ->
+    JSONArray(corrections.map { correction ->
+        JSONObject().put("id", correction.id)
+            .put("previous_parcel", correction.previousParcel?.encode())
+            .put("new_parcel", correction.newParcel.encode())
+            .put("changed_at", correction.changedAtMillis)
+    }).toString()
+}
+
+internal fun decodeCorrections(text: String): List<PhotoAssociationCorrection> = JSONArray(text).let { array ->
+    List(array.length()) { index ->
+        array.getJSONObject(index).run {
+            PhotoAssociationCorrection(getString("id"), stringOrNull("previous_parcel")?.let(::decodeParcel),
+                decodeParcel(getString("new_parcel")), getLong("changed_at"))
+        }
+    }
+}

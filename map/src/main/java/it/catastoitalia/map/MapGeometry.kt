@@ -39,6 +39,7 @@ data class MapCamera(
 
 data class MapPackage(val key: String, val file: File, val bounds: MapBounds? = null)
 data class MapGps(val point: MapPoint, val accuracyMetres: Double)
+data class MapPhoto(val id: String, val number: Int, val point: MapPoint, val estimated: Boolean)
 enum class BaseMap { ROAD, SATELLITE, CADASTRAL }
 
 internal const val EMPTY_COLLECTION = """{"type":"FeatureCollection","features":[]}"""
@@ -74,6 +75,27 @@ internal fun measurementGeoJson(points: List<MapPoint>, closed: Boolean): String
     }
     if (points.size >= 2) {
         features.put(feature("LineString", path, "length"))
+    }
+    return featureCollection(features)
+}
+
+internal data class PhotoMarker(val point: MapPoint, val photos: List<MapPhoto>) {
+    val number = photos.first().number.toString() + if (photos.size > 1) "+" else ""
+}
+
+internal fun photoMarkers(photos: List<MapPhoto>): List<PhotoMarker> =
+    photos.groupBy(MapPhoto::point).map { (point, atPoint) -> PhotoMarker(point, atPoint) }
+
+internal fun photoGeoJson(markers: List<PhotoMarker>): String {
+    if (markers.isEmpty()) return EMPTY_COLLECTION
+    val features = JSONArray()
+    for (marker in markers) {
+        features.put(jsonObject(
+            "type" to "Feature",
+            "geometry" to jsonObject("type" to "Point", "coordinates" to marker.point.toJson()),
+            "properties" to jsonObject("photos" to marker.photos.joinToString(",") { it.id },
+                "estimated" to marker.photos.all(MapPhoto::estimated)),
+        ))
     }
     return featureCollection(features)
 }

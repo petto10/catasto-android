@@ -15,6 +15,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -26,6 +27,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import it.catastoitalia.app.ReportConsentController
 import it.catastoitalia.app.ReportDefaultsStore
+import it.catastoitalia.report.ReportPhotoLayout
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -114,7 +116,7 @@ class ReportDefaultsTest {
     fun reportUsesSettingsAndKeepsSingleExportEditsLocal() {
         val store = ReportDefaultsStore(context)
         val originalLogo = createLegacyLogo(store)
-        val initial = ReportDefaults(office = "Ufficio cartografia", sections = setOf(ReportSection.GPS))
+        val initial = ReportDefaults(office = "Ufficio cartografia", sections = setOf(ReportSection.GPS, ReportSection.PHOTOS))
         store.save(initial)
         val reportState = MutableStateFlow(SurveyState())
         val controller = ReportConsentController(context, store, files.resolve("exports"), reportState)
@@ -159,6 +161,7 @@ class ReportDefaultsTest {
         compose.onNodeWithTag("report-office").performScrollTo().assertTextContains("Ufficio catastale")
             .performTextReplacement("Ufficio solo per questa relazione")
         compose.onNodeWithTag("report-logo-remove").performScrollTo().performClick()
+        compose.onNodeWithTag("report-photo-layout-two_per_row").performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithTag("report-save").performClick()
         waitForConsent()
         compose.onNodeWithTag("report-consent-confirm").assertIsNotEnabled()
@@ -170,14 +173,16 @@ class ReportDefaultsTest {
 
         compose.runOnIdle {
             assertEquals("Ufficio solo per questa relazione", export?.office)
-            assertEquals(setOf(ReportSection.GPS), export?.sections)
+            assertEquals(initial.sections, export?.sections)
             assertEquals(ReportLogo.Omit, export?.logo)
             assertEquals(ReportFormat.DOCX, export?.format)
+            assertEquals(ReportPhotoLayout.TWO_PER_ROW, export?.photoLayout)
             assertEquals(initial.copy(office = "Ufficio catastale"), ReportDefaultsStore(context).read())
             assertArrayEquals(originalLogo, store.logo.readBytes())
         }
         compose.onNodeWithText("Nuovo PDF di prova").performClick()
         compose.onNodeWithTag("report-office").performScrollTo().assertTextContains("Ufficio catastale")
+        compose.onNodeWithTag("report-photo-layout-one_per_row").performScrollTo().assertIsSelected()
         compose.onNodeWithTag("report-save").performClick()
         waitForConsent()
         compose.onNodeWithTag("report-consent-confirm").assertIsNotEnabled()

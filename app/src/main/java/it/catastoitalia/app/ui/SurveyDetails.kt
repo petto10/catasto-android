@@ -1,11 +1,9 @@
 package it.catastoitalia.app.ui
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -15,13 +13,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun SavedParcelDetail(
@@ -34,6 +30,7 @@ internal fun SavedParcelDetail(
     var edit by rememberSaveable(item.id) { mutableStateOf(false) }
     var delete by rememberSaveable(item.id) { mutableStateOf(false) }
     var export by rememberSaveable(item.id) { mutableStateOf(false) }
+    var galleryPhotoId by rememberSaveable(item.id) { mutableStateOf<String?>(null) }
 
     PageList {
         item { PageHeader(item.title, "Mappale archiviato", onBack) }
@@ -74,10 +71,13 @@ internal fun SavedParcelDetail(
         items(item.photos, key = { it.id }) { photo ->
             SurveyPhotoCard(
                 photo,
-                onEdit = { notes -> actions.onEditPhoto("", photo.id, notes) },
+                onOpen = { galleryPhotoId = photo.id },
+                onEdit = { description, notes ->
+                    if (photo.description != description) actions.onSetPhotoDescription(photo.id, description)
+                    if (photo.notes != notes) actions.onEditPhoto("", photo.id, notes)
+                },
                 onDelete = { actions.onDeletePhoto("", photo.id) },
                 onShare = { actions.onSharePhoto("", photo.id) },
-                onShareOriginal = { actions.onShareOriginalPhoto(photo.id) },
                 readOnly = readOnly,
             )
         }
@@ -88,6 +88,10 @@ internal fun SavedParcelDetail(
         }
     }
 
+    galleryPhotoId?.let { photoId ->
+        PhotoGallery(item.photos, photoId, onOpenPhoto = { galleryPhotoId = it },
+            onDismiss = { galleryPhotoId = null }, onShareOriginal = actions.onShareOriginalPhoto)
+    }
     if (edit && !readOnly) {
         SavedParcelEditor(item, onDismiss = { edit = false }) { title, notes ->
             actions.onEditSavedParcel(item.id, title, notes)
@@ -125,6 +129,7 @@ internal fun SavedParcelDetail(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun InspectionDetail(
     inspection: InspectionInfo,
@@ -135,10 +140,29 @@ internal fun InspectionDetail(
     onReport: (ReportTarget) -> Unit,
     readOnly: Boolean = false,
     zipState: InspectionZipState = InspectionZipState(),
+    activeInspectionId: String? = null,
+    activeInspectionPaused: Boolean = false,
 ) {
     var delete by rememberSaveable(inspection.id) { mutableStateOf(false) }
-    var pendingRemove by remember { mutableStateOf<InspectionParcelInfo?>(null) }
+    var endSession by rememberSaveable(inspection.id) { mutableStateOf(false) }
+    var expandedIds by rememberSaveable(inspection.id) { mutableStateOf(arrayListOf<String>()) }
+    var removeId by rememberSaveable(inspection.id) { mutableStateOf<String?>(null) }
+    var editNotesId by rememberSaveable(inspection.id) { mutableStateOf<String?>(null) }
+    var galleryPhotoId by rememberSaveable(inspection.id) { mutableStateOf<String?>(null) }
+    var correctionPhotoId by rememberSaveable(inspection.id) { mutableStateOf<String?>(null) }
     val details = inspection.details
+    val isActive = activeInspectionId == inspection.id
+    val groups = remember(inspection.parcels, inspection.photos) {
+        val parcelIds = inspection.parcels.map { it.id }.toSet()
+        inspection.photos.sortedWith(compareBy(InspectionPhotoInfo::sortOrder)
+            .thenByDescending(InspectionPhotoInfo::capturedAtMillis).thenBy(InspectionPhotoInfo::id))
+            .groupBy { it.inspectionParcelId?.takeIf(parcelIds::contains) }
+    }
+    val unassigned = groups[null].orEmpty()
+
+    fun toggle(key: String) {
+        expandedIds = ArrayList(expandedIds.toMutableSet().apply { if (!remove(key)) add(key) })
+    }
 
     PageList {
         item { PageHeader(details.title, dateLabel(details.date), onBack) }
@@ -150,14 +174,41 @@ internal fun InspectionDetail(
                 }
                 if (details.description.isNotBlank()) Text(details.description)
                 if (details.notes.isNotBlank()) {
-                    Text("Annotazioni", style = MaterialTheme.typography.titleSmall)
+                    Text("Conclusioni e annotazioni", style = MaterialTheme.typography.titleSmall)
                     Text(details.notes)
+                }
+                if (details.suggestedInterventions.isNotBlank()) {
+                    Text("Interventi suggeriti", style = MaterialTheme.typography.titleSmall)
+                    Text(details.suggestedInterventions)
                 }
                 if (!readOnly) {
                     TextButton(onClick = onEdit, modifier = Modifier.testTag("inspection-edit")) {
                         Icon(Icons.Outlined.Edit, contentDescription = null, modifier = Modifier.size(19.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Modifica sopralluogo")
+                    }
+                    if (isActive) {
+                        Text(if (activeInspectionPaused) "Sopralluogo in pausa" else "Sopralluogo in corso",
+                            style = MaterialTheme.typography.titleSmall)
+                    }
+                    if (isActive || activeInspectionId == null) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!isActive || activeInspectionPaused) {
+                                FilledTonalButton(
+                                    onClick = { actions.onStartActiveInspection(inspection.id) },
+                                    modifier = Modifier.testTag("inspection-session-start"),
+                                ) { Text(if (isActive) "Riprendi sopralluogo" else "Avvia sopralluogo") }
+                            } else {
+                                FilledTonalButton(onClick = actions.onPauseActiveInspection,
+                                    modifier = Modifier.testTag("inspection-session-pause")) { Text("Metti in pausa") }
+                            }
+                            if (isActive) {
+                                TextButton(onClick = { endSession = true },
+                                    modifier = Modifier.testTag("inspection-session-end")) { Text("Concludi sopralluogo") }
+                            }
+                        }
+                    } else {
+                        Text("Un altro sopralluogo è già in corso.", style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -188,40 +239,71 @@ internal fun InspectionDetail(
         if (inspection.parcels.isEmpty() && !readOnly) {
             item { Text("Seleziona un mappale dalla mappa o dalla ricerca.", style = MaterialTheme.typography.bodyMedium) }
         }
-        items(inspection.parcels, key = { it.id }) { entry ->
-            Panel {
-                ReferenceDetails(entry.reference)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (!readOnly) {
-                        TextButton(onClick = {
-                            actions.onPrepareCapture(CaptureStart(
-                                parcel = entry.reference.parcel,
-                                origin = entry.reference.origin,
-                                inspectionId = inspection.id,
-                                inspectionParcelId = entry.id,
-                            ))
-                        }) { Text("Aggiungi foto") }
-                    }
-                    TextButton(onClick = { onReport(ReportTarget.InspectionParcel(inspection.id, entry.id)) }) { Text("PDF mappale") }
-                    if (!readOnly) {
-                        Spacer(Modifier.weight(1f))
-                        IconButton(onClick = { pendingRemove = entry }) { Icon(Icons.Outlined.LinkOff, "Rimuovi mappale dal sopralluogo") }
+        inspection.parcels.forEach { entry ->
+            val photos = groups[entry.id].orEmpty()
+            val expanded = entry.id in expandedIds
+            item(key = "inspection-parcel-${entry.id}") {
+                Panel {
+                    val parcel = entry.reference.parcel
+                    ExpandableArchiveHeading(
+                        title = "Particella ${parcel.parcel} · ${parcelSummary(parcel)}",
+                        count = photoCount(photos.size),
+                        expanded = expanded,
+                        onToggle = { toggle(entry.id) },
+                        tag = "inspection-parcel-${entry.id}",
+                    )
+                    if (expanded) {
+                        ArchivedParcelPreview(entry.geometryGeoJson, entry.reference.parcel, entry.reference.fix)
+                        ReferenceDetails(entry.reference, showTitle = false)
+                        if (entry.notes.isNotBlank()) {
+                            Text("Annotazioni del mappale", style = MaterialTheme.typography.titleSmall)
+                            Text(entry.notes)
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            if (!readOnly) {
+                                TextButton(onClick = { actions.onShowInspectionParcel(entry) },
+                                    modifier = Modifier.testTag("inspection-parcel-map-${entry.id}")) { Text("Vedi sulla mappa") }
+                                TextButton(onClick = {
+                                    actions.onPrepareCapture(CaptureStart(
+                                        parcel = parcel, origin = entry.reference.origin,
+                                        inspectionId = inspection.id, inspectionParcelId = entry.id,
+                                    ))
+                                }, modifier = Modifier.testTag("inspection-parcel-photo-${entry.id}")) { Text("Aggiungi foto") }
+                                TextButton(onClick = { editNotesId = entry.id }) { Text("Modifica annotazioni") }
+                            }
+                            TextButton(onClick = { onReport(ReportTarget.InspectionParcel(inspection.id, entry.id)) }) {
+                                Text("Esporta scheda mappale")
+                            }
+                            photos.firstOrNull()?.let { first ->
+                                TextButton(onClick = { galleryPhotoId = first.id },
+                                    modifier = Modifier.testTag("inspection-gallery-${entry.id}")) { Text("Apri galleria") }
+                            }
+                            if (!readOnly) {
+                                TextButton(onClick = { removeId = entry.id }) {
+                                    Text("Rimuovi dal sopralluogo", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
                     }
                 }
             }
+            if (expanded) items(photos, key = { "inspection-photo-${it.id}" }) { photo ->
+                InspectionPhotoCard(inspection, entry.id, photos, photo, actions, readOnly,
+                    onOpen = { galleryPhotoId = photo.id }, onCorrect = { correctionPhotoId = photo.id })
+            }
         }
-
-        if (inspection.photos.isNotEmpty()) {
-            item { Text("Foto · ${inspection.photos.size}", style = MaterialTheme.typography.titleLarge) }
-            items(inspection.photos, key = { "photo-${it.id}" }) { photo ->
-                SurveyPhotoCard(
-                    photo,
-                    onEdit = { actions.onEditPhoto(inspection.id, photo.id, it) },
-                    onDelete = { actions.onDeletePhoto(inspection.id, photo.id) },
-                    onShare = { actions.onSharePhoto(inspection.id, photo.id) },
-                    onShareOriginal = { actions.onShareOriginalPhoto(photo.id) },
-                    readOnly = readOnly,
-                )
+        if (unassigned.isNotEmpty()) {
+            val expanded = UNASSIGNED_PHOTOS in expandedIds
+            item(key = UNASSIGNED_PHOTOS) {
+                Panel {
+                    ExpandableArchiveHeading("Foto senza mappale associato", photoCount(unassigned.size), expanded,
+                        { toggle(UNASSIGNED_PHOTOS) }, "inspection-unassigned-photos")
+                    if (expanded) TextButton(onClick = { galleryPhotoId = unassigned.first().id }) { Text("Apri galleria") }
+                }
+            }
+            if (expanded) items(unassigned, key = { "inspection-photo-${it.id}" }) { photo ->
+                InspectionPhotoCard(inspection, null, unassigned, photo, actions, readOnly,
+                    onOpen = { galleryPhotoId = photo.id }, onCorrect = { correctionPhotoId = photo.id })
             }
         }
         if (!readOnly) item {
@@ -231,7 +313,28 @@ internal fun InspectionDetail(
         }
     }
 
-    if (delete && !readOnly) {
+    val gallery = groups.values.firstOrNull { photos -> photos.any { it.id == galleryPhotoId } }
+    if (gallery != null) {
+        PhotoGallery(gallery, requireNotNull(galleryPhotoId), onOpenPhoto = { galleryPhotoId = it },
+            onDismiss = { galleryPhotoId = null }, onShareOriginal = actions.onShareOriginalPhoto)
+    }
+    if (readOnly) return
+
+    if (endSession && isActive) {
+        AlertDialog(
+            onDismissRequest = { endSession = false },
+            title = { Text("Concludere il sopralluogo?") },
+            text = { Text("Mappali, foto e annotazioni resteranno nell’archivio.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    actions.onEndActiveInspection()
+                    endSession = false
+                }, modifier = Modifier.testTag("inspection-session-end-confirm")) { Text("Concludi") }
+            },
+            dismissButton = { TextButton(onClick = { endSession = false }) { Text("Annulla") } },
+        )
+    }
+    if (delete) {
         DeleteConfirmation(
             title = "Eliminare il sopralluogo?",
             description = "La scheda, le annotazioni e le foto del sopralluogo verranno rimosse.",
@@ -243,18 +346,132 @@ internal fun InspectionDetail(
             },
         )
     }
-    pendingRemove?.takeUnless { readOnly }?.let { entry ->
+    inspection.parcels.firstOrNull { it.id == removeId }?.let { entry ->
         DeleteConfirmation(
             title = "Rimuovere il mappale dal sopralluogo?",
-            description = "Il riferimento catastale rimarrà nelle fotografie già scattate.",
-            onDismiss = { pendingRemove = null },
+            description = "Le foto resteranno nell’archivio con i riferimenti registrati durante gli scatti.",
+            onDismiss = { removeId = null },
             onDelete = {
                 actions.onRemoveInspectionParcel(inspection.id, entry.id)
-                pendingRemove = null
+                removeId = null
             },
             confirmLabel = "Rimuovi",
         )
     }
+    inspection.parcels.firstOrNull { it.id == editNotesId }?.let { entry ->
+        EditInspectionParcelNotes(entry, onDismiss = { editNotesId = null }) { notes ->
+            actions.onSetInspectionParcelNotes(inspection.id, entry.id, notes)
+            editNotesId = null
+        }
+    }
+    inspection.photos.firstOrNull { it.id == correctionPhotoId }?.let { photo ->
+        CorrectPhotoParcel(photo, inspection.parcels.filterNot { it.id == photo.inspectionParcelId },
+            onDismiss = { correctionPhotoId = null }) { target ->
+            actions.onReassociatePhoto(photo.id, inspection.id, target)
+            correctionPhotoId = null
+        }
+    }
+}
+
+private const val UNASSIGNED_PHOTOS = "inspection-unassigned"
+
+private fun photoCount(size: Int) = if (size == 1) "1 foto" else "$size foto"
+
+@Composable
+private fun ExpandableArchiveHeading(title: String, count: String, expanded: Boolean, onToggle: () -> Unit, tag: String) {
+    Surface(onClick = onToggle, modifier = Modifier.fillMaxWidth().testTag(tag).semantics {
+        stateDescription = if (expanded) "Espanso" else "Compresso"
+    }, color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(8.dp)) {
+        Row(Modifier.padding(vertical = 5.dp).heightIn(min = 45.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(count, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, contentDescription = null)
+        }
+    }
+}
+
+@Composable
+private fun InspectionPhotoCard(
+    inspection: InspectionInfo,
+    parcelId: String?,
+    photos: List<InspectionPhotoInfo>,
+    photo: InspectionPhotoInfo,
+    actions: SurveyActions,
+    readOnly: Boolean,
+    onOpen: () -> Unit,
+    onCorrect: () -> Unit,
+) {
+    val index = photos.indexOfFirst { it.id == photo.id }
+    fun move(offset: Int) {
+        val order = photos.map { it.id }.toMutableList()
+        order.removeAt(index)
+        order.add(index + offset, photo.id)
+        actions.onReorderPhotos(inspection.id, parcelId, order)
+    }
+    SurveyPhotoCard(
+        photo,
+        onOpen = onOpen,
+        onEdit = { description, notes ->
+            if (photo.description != description) actions.onSetPhotoDescription(photo.id, description)
+            if (photo.notes != notes) actions.onEditPhoto(inspection.id, photo.id, notes)
+        },
+        onDelete = { actions.onDeletePhoto(inspection.id, photo.id) },
+        onShare = { actions.onSharePhoto(inspection.id, photo.id) },
+        readOnly = readOnly,
+        onMoveUp = { move(-1) }.takeIf { index > 0 },
+        onMoveDown = { move(1) }.takeIf { index < photos.lastIndex },
+        onCorrect = onCorrect.takeIf { inspection.parcels.any { it.id != parcelId } },
+    )
+}
+
+@Composable
+private fun EditInspectionParcelNotes(entry: InspectionParcelInfo, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var notes by rememberSaveable(entry.id) { mutableStateOf(entry.notes) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Annotazioni del mappale") },
+        text = { OutlinedTextField(notes, { notes = it }, label = { Text("Annotazioni") }, minLines = 3, maxLines = 7) },
+        confirmButton = { TextButton(onClick = { onSave(notes.trim()) }) { Text("Salva") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
+    )
+}
+
+@Composable
+private fun CorrectPhotoParcel(
+    photo: InspectionPhotoInfo,
+    targets: List<InspectionParcelInfo>,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var selected by rememberSaveable(photo.id) { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Correggi associazione della foto") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Scegli un altro mappale del sopralluogo. Lo scatto e la sua didascalia originale verranno conservati. La correzione sarà registrata nella cronologia.")
+                targets.forEach { entry ->
+                    val parcel = entry.reference.parcel
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(selected == entry.id, role = Role.RadioButton, onClick = { selected = entry.id })
+                        .testTag("photo-correction-target-${entry.id}"), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected == entry.id, onClick = null, modifier = Modifier.padding(horizontal = 8.dp))
+                        Text("Particella ${parcel.parcel} · ${parcelSummary(parcel)}")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = targets.any { it.id == selected },
+                onClick = { selected?.let(onConfirm) },
+                modifier = Modifier.testTag("photo-correction-confirm"),
+            ) { Text("Conferma correzione") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
+    )
 }
 
 @Composable
@@ -273,132 +490,4 @@ private fun RecordTools(onPhoto: (() -> Unit)?, onReport: () -> Unit) {
             Text("Esporta relazione")
         }
     }
-}
-
-@Composable
-private fun SurveyPhotoCard(
-    photo: InspectionPhotoInfo,
-    onEdit: (String) -> Unit,
-    onDelete: () -> Unit,
-    onShare: () -> Unit,
-    onShareOriginal: () -> Unit,
-    readOnly: Boolean = false,
-) {
-    var expanded by rememberSaveable(photo.id) { mutableStateOf(false) }
-    var edit by rememberSaveable(photo.id) { mutableStateOf(false) }
-    var delete by rememberSaveable(photo.id) { mutableStateOf(false) }
-    val parcel = photo.reference.parcel
-
-    Panel {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Surface(onClick = { expanded = true }, shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-                LocalPhoto(photo.thumbnailPath, "Apri foto della particella ${parcel.parcel}", Modifier.size(70.dp), ContentScale.Crop)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Particella ${parcel.parcel} · ${parcel.municipality}", style = MaterialTheme.typography.titleSmall)
-                Text(timeLabel(photo.capturedAtMillis), style = MaterialTheme.typography.labelSmall)
-                if (photo.notes.isNotBlank()) Text(photo.notes, style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            if (!readOnly) IconButton(onClick = { edit = true }) { Icon(Icons.Outlined.Edit, "Modifica annotazioni della foto") }
-            IconButton(onClick = onShare) { Icon(Icons.Outlined.Share, "Condividi foto") }
-            if (!readOnly) IconButton(onClick = { delete = true }) { Icon(Icons.Outlined.DeleteOutline, "Elimina foto") }
-        }
-    }
-
-    if (expanded) {
-        AlertDialog(
-            onDismissRequest = { expanded = false },
-            title = { Text("Foto · particella ${parcel.parcel}") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LocalPhoto(
-                        photo.thumbnailPath, "Foto con riferimenti catastali",
-                        Modifier.fillMaxWidth().heightIn(min = 90.dp, max = 330.dp).clip(RoundedCornerShape(8.dp)),
-                        ContentScale.Fit,
-                        maxDimension = 1280,
-                    )
-                    ReferenceDetails(photo.reference)
-                    Text("Scatto del ${timeLabel(photo.capturedAtMillis)}", style = MaterialTheme.typography.titleSmall)
-                    val shot = photo.captureFix
-                    if (shot != null) {
-                        FixDetails("GPS dello scatto", shot)
-                    } else {
-                        Text("GPS dello scatto non disponibile", style = MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(onClick = onShareOriginal) { Text("Condividi originale della fotocamera") }
-                    if (photo.notes.isNotBlank()) Text(photo.notes)
-                }
-            },
-            confirmButton = { TextButton(onClick = { expanded = false }) { Text("Chiudi") } },
-        )
-    }
-    if (edit && !readOnly) {
-        var notes by rememberSaveable(photo.id) { mutableStateOf(photo.notes) }
-        AlertDialog(
-            onDismissRequest = { edit = false },
-            title = { Text("Annotazioni della foto") },
-            text = {
-                OutlinedTextField(
-                    value = notes,
-                    onValueChange = { notes = it },
-                    label = { Text("Annotazioni") },
-                    minLines = 3,
-                    maxLines = 7,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    onEdit(notes.trim())
-                    edit = false
-                }) { Text("Salva") }
-            },
-            dismissButton = { TextButton(onClick = { edit = false }) { Text("Annulla") } },
-        )
-    }
-    if (delete && !readOnly) {
-        DeleteConfirmation(
-            "Eliminare questa foto?", "Le immagini e le annotazioni della foto verranno rimosse.",
-            onDismiss = { delete = false },
-            onDelete = {
-                onDelete()
-                delete = false
-            },
-        )
-    }
-}
-
-@Composable
-private fun LocalPhoto(
-    path: String?,
-    description: String,
-    modifier: Modifier,
-    contentScale: ContentScale,
-    maxDimension: Int = 360,
-) {
-    val bitmap by produceState<Bitmap?>(null, path, maxDimension) {
-        value = path?.let { withContext(Dispatchers.IO) { loadThumbnail(it, maxDimension) } }
-    }
-    val image = bitmap
-    if (image != null) {
-        Image(image.asImageBitmap(), description, modifier, contentScale = contentScale)
-    } else {
-        Box(modifier, contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Image, contentDescription = description, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-private fun loadThumbnail(path: String, maxDimension: Int): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(path, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    val dimension = maxOf(bounds.outWidth, bounds.outHeight)
-    while (dimension / (sample * 2) >= maxDimension) sample *= 2
-    return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
 }

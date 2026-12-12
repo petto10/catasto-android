@@ -59,6 +59,7 @@ data class SurveyEntry(
     val createdAtMillis: Long,
     val inspectionIds: Set<String>,
     val photos: List<SurveyPhoto>,
+    val inspectionNotes: String? = null,
 )
 
 data class SurveyInspection(
@@ -72,6 +73,7 @@ data class SurveyInspection(
     val photos: List<SurveyPhoto>,
     val category: InspectionCategory? = null,
     val operator: OperatorProfile? = null,
+    val suggestedInterventions: String = "",
 )
 
 /** Values captured at the time of the survey. Editing the current profile does not modify them. */
@@ -127,6 +129,21 @@ data class SurveyPhoto(
     val shotFix: SurveyFix?,
     val entryId: String?,
     val inspectionId: String?,
+    val operatorFix: SurveyFix? = null,
+    val description: String = "",
+    val sortOrder: Long = 0,
+    val associationCorrections: List<PhotoAssociationCorrection> = emptyList(),
+) {
+    /** The parcel documented in the latest association. The original snapshot remains in [parcel]. */
+    val currentParcel: SurveyParcel? get() = associationCorrections.lastOrNull()?.newParcel ?: parcel
+}
+
+/** An association correction is appended without changing the source parcel, fixes or media. */
+data class PhotoAssociationCorrection(
+    val id: String,
+    val previousParcel: SurveyParcel?,
+    val newParcel: SurveyParcel,
+    val changedAtMillis: Long,
 )
 
 @ConsistentCopyVisibility
@@ -140,6 +157,7 @@ data class PendingCapture internal constructor(
     val entryId: String?,
     val inspectionId: String?,
     val startedAtMillis: Long,
+    val operatorFix: SurveyFix? = null,
 )
 
 data class SurveyFilter(
@@ -162,7 +180,8 @@ data class SurveyArchive(
 ) {
     fun search(filter: SurveyFilter): List<SurveyEntry> {
         val terms = filter.text.searchable().split(WHITESPACE).filter(String::isNotEmpty)
-        return entries.filter { entry ->
+        val candidates = filter.inspectionId?.let { id -> inspections.firstOrNull { it.id == id }?.entries } ?: entries
+        return candidates.filter { entry ->
             val parcel = entry.parcel
             if (filter.municipality?.isNotBlank() == true && !parcel.municipality.searchable().contains(filter.municipality.searchable())) return@filter false
             if (filter.cadastralCode?.isNotBlank() == true && !parcel.cadastralCode.equals(filter.cadastralCode.trim(), ignoreCase = true)) return@filter false
@@ -178,7 +197,8 @@ data class SurveyArchive(
             val searchable = buildList {
                 addAll(listOf(entry.title, entry.notes, parcel.municipality, parcel.cadastralCode, parcel.provinceCode.orEmpty()))
                 addAll(listOf(parcel.section, parcel.sheet?.toString().orEmpty(), parcel.parcel, parcel.annex, parcel.development, parcel.reference))
-                addAll(entry.photos.map { it.notes })
+                add(entry.inspectionNotes.orEmpty())
+                entry.photos.forEach { add(it.description); add(it.notes) }
             }.joinToString(" ").searchable()
             terms.all(searchable::contains)
         }

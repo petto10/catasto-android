@@ -14,25 +14,54 @@ object DocxReport {
         }
         writeDocx(output) {
             header(config, payload)
-            if (payload.parcels.isNotEmpty()) {
-                text("Particelle incluse", "Heading1")
-                table(
-                    listOf("Comune catastale", "Foglio", "Particella", "Riferimento"),
-                    payload.parcels.map { item ->
-                        val parcel = item.parcel
-                        listOf("${item.municipalityName} (${parcel.key.municipalityCode})",
-                            parcel.sheet?.toString() ?: "—", parcel.number, parcel.reference)
-                    },
-                    listOf(3480, 1200, 1320, 4006),
-                )
-                payload.parcels.forEach { parcel(it, config.sections) }
+            val overview = payload.inspectionId != null || payload.parcels.size != 1
+            if (overview) overview(config.sections, payload)
+            var photoNumber = 1
+            payload.parcels.forEachIndexed { index, item ->
+                if (overview) pageBreak()
+                val photos = item.photos.numbered(photoNumber)
+                photoNumber += photos.size
+                parcel(item, config, index + 1, photos)
             }
+            if (config.sections.photos) photographs("Fotografie del sopralluogo", payload.photos.numbered(photoNumber), config)
             projectNotes(config.sections, payload)
             if (config.sections.signature) signature()
             text("Fonti", "Heading2")
             text(CADASTRAL_CREDIT, "Caption")
             text("creativecommons.org/licenses/by/4.0/ · github.com/petto10/catasto-data", "Caption")
         }
+    }
+}
+
+private fun DocxPackage.overview(sections: ReportSections, payload: ReportPayload) {
+    text("Riepilogo del sopralluogo", "Heading1")
+    val counts = buildList {
+        add("Mappali · ${payload.parcels.size}")
+        if (sections.photos) add("Fotografie · ${payload.parcels.sumOf { it.photos.size } + payload.photos.size}")
+    }
+    text(counts.joinToString("     |     "))
+    if (sections.cartography && payload.parcels.isNotEmpty()) {
+        text("Inquadramento catastale generale", "Heading2")
+        image(ReportCartography.overviewBitmap(payload.parcels), "Inquadramento catastale generale", 495.0, 257.0)
+    }
+    text("Particelle incluse", "Heading2")
+    if (payload.parcels.isEmpty()) {
+        text("Nessuna particella associata.")
+    } else {
+        val headers = listOf("N.", "Comune catastale", "Foglio", "Riferimento")
+        val widths = listOf(610, 3390, 1050, 4956)
+        val photoWidth = 900
+        val rows = payload.parcels.mapIndexed { index, item ->
+            val parcel = item.parcel
+            val line = listOf((index + 1).toString(), "${item.municipalityName} (${parcel.key.municipalityCode})",
+                parcel.sheet?.toString() ?: "—", parcel.reference)
+            if (sections.photos) line + item.photos.size.toString() else line
+        }
+        table(
+            if (sections.photos) headers + "Foto" else headers,
+            rows,
+            if (sections.photos) widths.dropLast(1) + (widths.last() - photoWidth) + photoWidth else widths,
+        )
     }
 }
 
@@ -54,10 +83,11 @@ private fun DocxPackage.header(config: ReportConfig, payload: ReportPayload) {
     table(listOf("Informazione", "Valore"), metadata.map { (label, value) -> listOf(label, value) }, listOf(3400, 6606))
 }
 
-private fun DocxPackage.parcel(item: ReportParcel, sections: ReportSections) {
+private fun DocxPackage.parcel(item: ReportParcel, config: ReportConfig, index: Int, photos: List<NumberedReportPhoto>) {
+    val sections = config.sections
     val parcel = item.parcel
     val title = "${item.municipalityName} · ${parcel.reference}"
-    text(title, "Heading1")
+    text("Mappale $index · $title", "Heading1")
     val rows = buildList {
         add("Codice comune catastale" to parcel.key.municipalityCode)
         item.provinceCode?.takeIf(String::isNotBlank)?.let { add("Provincia" to it) }
@@ -91,7 +121,8 @@ private fun DocxPackage.parcel(item: ReportParcel, sections: ReportSections) {
     table(listOf("Dati catastali", "Valore"), rows.map { (label, value) -> listOf(label, value) }, listOf(3400, 6606))
     if (sections.cartography) {
         text("Estratto vettoriale indicativo", "Heading2")
-        image(ReportCartography.bitmap(item, sections.gps), "Estratto catastale $title", 495.0, 251.0)
+        val mapped = if (sections.photos && sections.gps && sections.coordinates) photos else emptyList()
+        image(ReportCartography.bitmap(item, sections.gps, mapped), "Estratto catastale $title", 495.0, 257.0)
     }
     if (sections.qrCode) {
         text("QR del punto rappresentativo", "Heading2")
@@ -108,14 +139,10 @@ private fun DocxPackage.parcel(item: ReportParcel, sections: ReportSections) {
         text("Annotazioni sul mappale", "Heading2")
         text(item.notes)
     }
-    if (sections.photos) photographs("Fotografie del mappale", item.photos, sections)
+    if (sections.photos) photographs("Fotografie del mappale", photos, config)
 }
 
 private fun DocxPackage.projectNotes(sections: ReportSections, payload: ReportPayload) {
-    if (sections.notes && !payload.notes.isNullOrBlank()) {
-        text("Annotazioni del sopralluogo", "Heading1")
-        text(payload.notes)
-    }
     if (sections.measurements && payload.measurements.isNotEmpty()) {
         text("Misurazioni del sopralluogo", "Heading1")
         val rows = payload.measurements.map { measured ->
@@ -124,27 +151,58 @@ private fun DocxPackage.projectNotes(sections: ReportSections, payload: ReportPa
         }
         table(listOf("Misurazione", "Distanza", "Superficie"), rows, listOf(4406, 2800, 2800))
     }
-    if (sections.photos) photographs("Fotografie del sopralluogo", payload.photos, sections)
+    if (sections.notes) {
+        notes("Annotazioni del sopralluogo", payload.notes)
+        notes("Conclusioni", payload.conclusions)
+        notes("Interventi suggeriti", payload.suggestedInterventions)
+    }
 }
 
-private fun DocxPackage.photographs(title: String, images: List<ReportImage>, sections: ReportSections) {
-    if (images.isEmpty()) return
-    text(title, "Heading2")
-    images.forEachIndexed { index, photo ->
-        val pixels = decodeImage(photo, 1_600)
-        if (pixels == null) text("Immagine ${index + 1} non disponibile.", "Caption")
-        else image(pixels, "Fotografia ${index + 1}", 495.0, 285.0, jpeg = true)
-        if (sections.notes) text(photo.caption)
-        photo.capturedAt?.let { text("Scatto ${reportDate(it)}", "Caption") }
-        if (sections.gps && sections.coordinates) {
-            val records = listOf(
-                Triple("Posizione di selezione", photo.selectionCoordinate, photo.selectionAccuracyMeters),
-                Triple("Posizione di scatto", photo.captureCoordinate, photo.captureAccuracyMeters),
-            )
-            records.forEach { (label, point, accuracy) ->
-                if (point != null) text(listOfNotNull(label, pointText(point), accuracy?.let { "± ${reportNumber(it, 1)} m" })
-                    .joinToString(" · "), "Caption")
+private fun DocxPackage.notes(title: String, content: String?) {
+    if (!content.isNullOrBlank()) {
+        text(title, "Heading1")
+        text(content)
+    }
+}
+
+private fun DocxPackage.photographs(title: String, photos: List<NumberedReportPhoto>, config: ReportConfig) {
+    val compact = config.photoLayout == ReportPhotoLayout.TWO_PER_ROW
+    val fullPage = config.photoLayout == ReportPhotoLayout.FULL_PAGE
+    val columns = if (compact) 2 else 1
+    val height = when (config.photoLayout) {
+        ReportPhotoLayout.ONE_PER_ROW -> 196.0
+        ReportPhotoLayout.TWO_PER_ROW -> 146.0
+        ReportPhotoLayout.FULL_PAGE -> 400.0
+    }
+    photos.chunked(columns).forEachIndexed { index, row ->
+        if (fullPage) pageBreak()
+        if (index == 0) text(title, "Heading2")
+        val descriptions = row.map { it.description(config.sections, compact) }
+        if (fullPage) {
+            photograph(row.single(), config.sections, descriptions.single().first, 495.0, height)
+        } else {
+            val width = if (compact) 240.0 else 489.0
+            val cells = row.zip(descriptions).map { (photo, description) ->
+                val write: DocxPackage.() -> Unit = { photograph(photo, config.sections, description.first, width, height) }
+                write
             }
+            photoRow(columns, cells)
         }
+        row.zip(descriptions).forEach { (photo, description) ->
+            notes("${photo.title} · Descrizione (continua)", description.second)
+        }
+        if (fullPage) pageBreak()
+    }
+}
+
+private fun DocxPackage.photograph(photo: NumberedReportPhoto, sections: ReportSections, description: String, width: Double, height: Double) {
+    text(photo.title, "PhotoTitle")
+    val pixels = decodeImage(photo.image, 1_200)
+    if (pixels == null) text("Immagine non disponibile.", "PhotoCaption")
+    else image(pixels, photo.title, width, height, jpeg = true, keepWithNext = true)
+    text(description, "PhotoCaption")
+    val details = photo.metadata(sections)
+    details.forEachIndexed { index, detail ->
+        text(detail, if (index == details.lastIndex) "Caption" else "PhotoCaption")
     }
 }

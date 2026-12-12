@@ -11,8 +11,8 @@ adb install "$artifacts/baseline.apk"
 adb install -t "$artifacts/baseline-instrumentation.apk"
 runner=it.catastoitalia.app.test/androidx.test.runner.AndroidJUnitRunner
 check=it.catastoitalia.app.release.SignedUpgradeTest
-adb shell am instrument -w -r -e class it.catastoitalia.app.release.PublishedAlphaPreparationTest \
-    -e upgradePhase prepare "$runner" | tee "$report/baseline.txt"
+adb shell am instrument -w -r -e class it.catastoitalia.app.release.PublishedBetaPreparationTest \
+    -e upgradePhase prepare -e candidateRelease "$(base64 -w0 "$artifacts/candidate-release.json")" "$runner" | tee "$report/baseline.txt"
 grep -Eq '^OK \(1 test\)' "$report/baseline.txt"
 
 adb shell svc wifi disable

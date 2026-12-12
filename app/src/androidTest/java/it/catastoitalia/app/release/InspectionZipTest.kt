@@ -1,8 +1,8 @@
 package it.catastoitalia.app.release
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import it.catastoitalia.app.InspectionZip
@@ -59,25 +59,33 @@ class InspectionZipTest {
             val counts = InspectionZip.write(output, survey, InspectionZipPart.entries.toSet(), report,
                 originalPhoto = { original }, stampedPhoto = { stamped }, nearbyBoundaries = { emptyList() })
             val files = zipFiles(output.toByteArray())
-            assertEquals(InspectionZipPart.entries.associateWith { 1 }, counts)
-            assertEquals(counts.size + 1, files.size)
+            assertEquals(InspectionZipPart.entries.associateWith {
+                if (it == InspectionZipPart.MAPS || it == InspectionZipPart.TECHNICAL) 2 else 1
+            }, counts)
+            assertEquals(counts.values.sum() + 1, files.size)
             assertTrue(files.keys.all { name -> name.split('/').none { it.isBlank() || it == "." || it == ".." } })
-            assertTrue(files.getValue("documenti/relazione.pdf").take(5).toByteArray().decodeToString() == "%PDF-")
-            val docx = zipFiles(files.getValue("documenti/relazione.docx"))
+            assertTrue(files.getValue("relazione.pdf").take(5).toByteArray().decodeToString() == "%PDF-")
+            val docx = zipFiles(files.getValue("relazione.docx"))
             assertTrue(docx.getValue("word/document.xml").decodeToString().contains("Bizzarone"))
-            assertArrayEquals(original.readBytes(), files.filterKeys { it.startsWith("foto/originali/") }.values.single())
-            assertArrayEquals(stamped.readBytes(), files.filterKeys { it.startsWith("foto/riferimenti/") }.values.single())
-            assertTrue(files.entries.any { it.key.startsWith("estratti/") && it.key.endsWith(".png") && it.value[0] == 0x89.toByte() })
-            assertTrue(files.entries.any { it.key.startsWith("geometrie/kml/") && it.value.decodeToString().contains("<Polygon>") })
-            assertTrue(files.entries.any { it.key.startsWith("geometrie/gpx/") && it.value.decodeToString().contains("<trk>") })
-            val geoJson = files.filterKeys { it.startsWith("geometrie/geojson/") }.values.single().decodeToString()
+            val parcelPath = "comuni/Bizzarone-A898/foglio-4/mappale-1-scheda-1"
+            assertArrayEquals(original.readBytes(), files.getValue("$parcelPath/foto/originali/01-photo.jpg"))
+            assertArrayEquals(stamped.readBytes(), files.getValue("$parcelPath/foto/riferimenti/01-photo.jpg"))
+            assertEquals(0x89.toByte(), files.getValue("$parcelPath/estratto.png")[0])
+            assertEquals(0x89.toByte(), files.getValue("estratto-generale.png")[0])
+            assertTrue(files.getValue("$parcelPath/geometria.kml").decodeToString().contains("<Polygon>"))
+            assertTrue(files.getValue("$parcelPath/geometria.gpx").decodeToString().contains("<trk>"))
+            val geoJson = files.getValue("$parcelPath/geometria.geojson").decodeToString()
             assertEquals("Feature", JSONObject(geoJson).getString("type"))
             assertFalse(geoJson.contains("45.800333"))
-            val gps = JSONObject(files.getValue("dati/gps.json").decodeToString())
+            val gps = JSONObject(files.getValue("gps.json").decodeToString())
             assertEquals(45.800333, gps.getJSONArray("riferimenti").getJSONObject(0)
                 .getJSONObject("posizione_operatore").getDouble("latitudine"), 0.000001)
-            assertTrue(gps.getJSONArray("fotografie").getJSONObject(0).getJSONObject("posizione_scatto").isNull("precisione_m"))
-            assertEquals("entry", gps.getJSONArray("fotografie").getJSONObject(0).getString("mappale_id"))
+            val photoMetadata = gps.getJSONArray("fotografie").getJSONObject(0)
+            assertTrue(photoMetadata.getJSONObject("posizione_scatto_exif").isNull("precisione_m"))
+            assertEquals(45.800333, photoMetadata.getJSONObject("posizione_al_blocco").getDouble("latitudine"), 0.000001)
+            assertEquals(45.800444, photoMetadata.getJSONObject("posizione_operatore_pre_fotocamera").getDouble("latitudine"), 0.000001)
+            assertEquals("EXIF", photoMetadata.getString("fonte_posizione_foto"))
+            assertEquals("entry", photoMetadata.getString("mappale_id"))
         } finally {
             original.delete()
             stamped.delete()
@@ -92,14 +100,22 @@ class InspectionZipTest {
             stampedPhoto = { error("Foto con riferimenti non selezionata") },
             nearbyBoundaries = { error("Estratto cartografico non selezionato") })
         val contents = zipFiles(output.toByteArray())
-        assertEquals(setOf("dati/tecnici.json", "manifest.json"), contents.keys)
-        val technical = contents.getValue("dati/tecnici.json").decodeToString()
+        val parcelPath = "comuni/Bizzarone-A898/foglio-4/mappale-1-scheda-1/dati-tecnici.json"
+        assertEquals(setOf("sopralluogo.json", parcelPath, "manifest.json"), contents.keys)
+        val technical = contents.getValue(parcelPath).decodeToString()
         assertFalse(technical.contains("latitudine"))
         assertFalse(technical.contains("45.800333"))
         assertFalse(technical.contains("45.800666"))
-        assertTrue(technical.contains("Misura lato nord"))
-        assertEquals("Foto", JSONObject(technical).getJSONArray("fotografie").getJSONObject(0).getString("annotazioni"))
-        assertNotNull(JSONObject(contents.getValue("manifest.json").decodeToString()).getString("attribuzione"))
+        assertTrue(technical.contains("Misura lato sud"))
+        val photoMetadata = JSONObject(technical).getJSONArray("fotografie").getJSONObject(0)
+        assertEquals("Foto", photoMetadata.getString("annotazioni"))
+        assertEquals("Accesso dalla strada", photoMetadata.getString("descrizione"))
+        val general = JSONObject(contents.getValue("sopralluogo.json").decodeToString())
+        assertEquals("Note", general.getString("conclusioni"))
+        assertEquals("Ripetere la verifica", general.getString("interventi_suggeriti"))
+        val manifest = JSONObject(contents.getValue("manifest.json").decodeToString())
+        assertNotNull(manifest.getString("attribuzione"))
+        assertEquals(2, manifest.getInt("versione_formato"))
     }
 
     @Test
@@ -112,10 +128,37 @@ class InspectionZipTest {
         }
         val mapsOnly = entriesWith(setOf(InspectionZipPart.MAPS))
         val mapsAndGps = entriesWith(setOf(InspectionZipPart.MAPS, InspectionZipPart.GPS))
-        val map = mapsOnly.keys.single { it.startsWith("estratti/") }
-        assertFalse("dati/gps.json" in mapsOnly)
-        assertTrue("dati/gps.json" in mapsAndGps)
+        val map = mapsOnly.keys.single { it.endsWith("/estratto.png") }
+        assertFalse("gps.json" in mapsOnly)
+        assertTrue("gps.json" in mapsAndGps)
         assertFalse(mapsOnly.getValue(map).contentEquals(mapsAndGps.getValue(map)))
+    }
+
+    @Test
+    fun keepsRepeatedReferencesSeparateAndAppliesPhotoOrderAndProvenance() {
+        val survey = inspection()
+        val firstEntry = survey.entries.single()
+        val firstPhoto = survey.photos.single().copy(sortOrder = 20)
+        val secondPhoto = firstPhoto.copy(id = "before", shotFix = null, sortOrder = 10)
+        val thirdPhoto = firstPhoto.copy(id = "without-position", shotFix = null, operatorFix = null, sortOrder = 30)
+        val repeatedEntry = firstEntry.copy(id = "other", parcel = firstEntry.parcel.copy(sourceFid = 2))
+        val output = ByteArrayOutputStream()
+        InspectionZip.write(output, survey.copy(entries = listOf(firstEntry, repeatedEntry), photos = listOf(firstPhoto, thirdPhoto, secondPhoto)),
+            setOf(InspectionZipPart.GEOJSON, InspectionZipPart.GPS), null,
+            { error("Foto non selezionata") }, { error("Foto non selezionata") }, { emptyList() })
+        val contents = zipFiles(output.toByteArray())
+        val sheet = "comuni/Bizzarone-A898/foglio-4"
+        assertTrue("$sheet/mappale-1-scheda-1/geometria.geojson" in contents)
+        assertTrue("$sheet/mappale-1-scheda-2/geometria.geojson" in contents)
+        val photos = JSONObject(contents.getValue("gps.json").decodeToString()).getJSONArray("fotografie")
+        val before = photos.getJSONObject(0)
+        assertEquals("before", before.getString("id"))
+        assertEquals("GNSS_PRE_FOTOCAMERA_STIMATA", before.getString("fonte_posizione_foto"))
+        assertTrue(before.isNull("posizione_scatto_exif"))
+        val withoutPosition = photos.getJSONObject(2)
+        assertEquals("without-position", withoutPosition.getString("id"))
+        assertTrue(withoutPosition.isNull("fonte_posizione_foto"))
+        assertNotNull(withoutPosition.getJSONObject("posizione_al_blocco"))
     }
 
     @Test
@@ -150,7 +193,7 @@ class InspectionZipTest {
             val event = withTimeout(10_000) { coordinator.events.first() } as SurveyEvent.SaveFile
             try {
                 assertEquals("application/zip", event.mime)
-                assertEquals(setOf("documenti/relazione.pdf", "documenti/relazione.docx", "manifest.json"),
+                assertEquals(setOf("relazione.pdf", "relazione.docx", "manifest.json"),
                     zipFiles(event.file.readBytes()).keys)
             } finally {
                 event.file.parentFile?.deleteRecursively()
@@ -172,10 +215,12 @@ class InspectionZipTest {
         val time = 1_767_225_600_000L
         val fix = SurveyFix(45.800333, 8.900222, 8.4, time)
         val shot = SurveyPhoto("photo", "original.jpg", "stamped.jpg", time, "Foto", parcel, SurveyOrigin.MANUAL, fix,
-            SurveyFix(45.800666, 8.900444, null, time), "entry", "inspection")
+            SurveyFix(45.800666, 8.900444, null, time), "entry", "inspection",
+            operatorFix = SurveyFix(45.800444, 8.900333, 7.0, time), description = "Accesso dalla strada")
         val entry = SurveyEntry("entry", "Mappale", "Misura lato nord", parcel, SurveyOrigin.MANUAL, fix, time,
-            setOf("inspection"), listOf(shot))
-        return SurveyInspection("inspection", "Verifica", "", time, "Note", time, listOf(entry), listOf(shot))
+            setOf("inspection"), listOf(shot), inspectionNotes = "Misura lato sud")
+        return SurveyInspection("inspection", "Verifica", "", time, "Note", time, listOf(entry), listOf(shot),
+            suggestedInterventions = "Ripetere la verifica")
     }
 
     private fun photo(file: File, color: Int) {

@@ -12,11 +12,13 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
 import it.catastoitalia.cadastre.CadastreDatabase
+import it.catastoitalia.cadastre.Coordinate
 import it.catastoitalia.cadastre.ParcelQuery
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
@@ -77,7 +79,7 @@ class PublishedReportTest {
         assertTrue(editable.any { "Agenzia delle Entrate, CC BY 4.0" in it })
         assertTrue(editable.any { "creativecommons.org/licenses/by/4.0/" in it })
         assertFalse(editable.any { "Dichiarazione di responsabilità" in it })
-        assertEquals(4, document.getElementsByTagNameNS(wordNs, "drawing").length)
+        assertEquals(5, document.getElementsByTagNameNS(wordNs, "drawing").length)
 
         assertTrue(parts.containsKey("[Content_Types].xml"))
         assertTrue(parts.containsKey("word/styles.xml"))
@@ -89,7 +91,7 @@ class PublishedReportTest {
             val target = includes.item(index).attributes.getNamedItem("Target").nodeValue
             assertTrue(parts.getValue("word/$target").isNotEmpty())
         }
-        assertEquals(5, includes.length)
+        assertEquals(6, includes.length)
     }
 
     @Test
@@ -154,6 +156,101 @@ class PublishedReportTest {
             openPdf(pagination).use { renderer -> assertTrue(renderer.pageCount >= 4) }
         } finally {
             pagination.delete()
+        }
+    }
+
+    @Test
+    fun threeParcelsKeepSixPhotographsAndTheirDistinctCoordinateSources() {
+        val source = bizzarone()
+        val parcels = CadastreDatabase(fixture("bizzaronePath"), "A898", source.parcel.key.version).use { db ->
+            db.search(ParcelQuery("A898", "", 4), limit = 12).filter { it.geometry.isNotEmpty() }.distinctBy { it.reference }.take(3)
+        }
+        assertEquals(3, parcels.size)
+        val stamp = Instant.parse("2026-09-23T12:31:00Z")
+        val examplePixels = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+        val imageBytes = try {
+            examplePixels.eraseColor(Color.rgb(218, 26, 192))
+            ByteArrayOutputStream().also { check(examplePixels.compress(Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray()
+        } finally {
+            examplePixels.recycle()
+        }
+        val reportParcels = parcels.mapIndexed { index, parcel ->
+            val base = parcel.coordinate
+            val exif = Coordinate(base.longitude + 0.00006, base.latitude + 0.00006)
+            val preCamera = ReportGps(Coordinate(base.longitude - 0.00004, base.latitude + 0.00005), 8.0, capturedAt = stamp.minusSeconds(4))
+            val first = ReportImage(
+                caption = "Descrizione di collaudo ${index + 1}a",
+                captureCoordinate = exif,
+                capturedAt = stamp,
+                preCaptureGps = preCamera,
+                selectionCoordinate = base,
+            ) { ByteArrayInputStream(imageBytes) }
+            val second = first.copy(
+                caption = "Descrizione di collaudo ${index + 1}b",
+                captureCoordinate = null,
+                preCaptureGps = preCamera.takeIf { index != parcels.lastIndex },
+            )
+            source.copy(parcel = parcel, notes = "Annotazione mappale ${index + 1}", photos = listOf(first, second))
+        }
+        val payload = ReportPayload(
+            parcels = reportParcels,
+            projectName = "Verifica dell’archivio",
+            inspectionId = "tre-mappali",
+            notes = "Nota complessiva",
+            conclusions = "Conclusione di collaudo",
+            suggestedInterventions = "Intervento di collaudo",
+        )
+        val config = ReportConfig(sections = ReportSections(qrCode = false), photoLayout = ReportPhotoLayout.TWO_PER_ROW)
+
+        val word = outputFile("sopralluogo-tre-mappali.docx")
+        word.outputStream().use { DocxReport.generate(it, config, payload) }
+        ZipFile(word).use { zipped ->
+            val xml = zipped.getInputStream(zipped.getEntry("word/document.xml")).use { stream ->
+                DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().parse(stream)
+            }
+            val wordNs = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            val paragraphs = xml.getElementsByTagNameNS(wordNs, "t")
+            val text = List(paragraphs.length) { paragraphs.item(it).textContent }
+            assertEquals((1..6).map { "Foto $it" }, text.filter { it.matches(Regex("Foto [1-6]")) })
+            assertEquals(3, text.count { it == "Posizione di scatto · GPS EXIF" })
+            assertEquals(5, text.count { it == "Posizione approssimativa · GNSS prima dello scatto" })
+            assertEquals(1, text.count { it == "Coordinate di scatto non disponibili" })
+            assertEquals(6, text.count { it.startsWith("Posizione di selezione ·") })
+            assertTrue(text.any { "Mappali · 3" in it && "Fotografie · 6" in it })
+            assertTrue(text.containsAll(listOf(
+                "Inquadramento catastale generale", "Conclusione di collaudo", "Intervento di collaudo", "Firma",
+                "Annotazione mappale 1", "Annotazione mappale 2", "Annotazione mappale 3",
+            )))
+            val headings = text.filter { it.matches(Regex("Mappale [1-3] · .*")) }
+            assertEquals(parcels.mapIndexed { index, parcel -> "Mappale ${index + 1} · Bizzarone · ${parcel.reference}" }, headings)
+            assertEquals(3, xml.getElementsByTagNameNS(wordNs, "pageBreakBefore").length)
+            assertEquals(3, xml.getElementsByTagNameNS(wordNs, "cantSplit").length)
+            assertEquals(10, xml.getElementsByTagNameNS(wordNs, "drawing").length)
+            assertEquals(6, zipped.entries().asSequence().count { it.name.endsWith(".jpeg") })
+        }
+
+        val pdf = outputFile("sopralluogo-tre-mappali.pdf")
+        pdf.outputStream().use { PdfReport.generate(it, config, payload) }
+        openPdf(pdf).use { renderer ->
+            assertTrue(renderer.pageCount >= 4)
+            val pagesWithTwoPhotographs = (0 until renderer.pageCount).count { index ->
+                renderer.openPage(index).use { page ->
+                    val bitmap = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                        (100 until 740 step 5).any { row ->
+                            val left = bitmap.getPixel(165, row)
+                            val right = bitmap.getPixel(430, row)
+                            listOf(left, right).all { color ->
+                                Color.red(color) > 180 && Color.green(color) < 70 && Color.blue(color) > 155
+                            }
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+            }
+            assertEquals(3, pagesWithTwoPhotographs)
         }
     }
 

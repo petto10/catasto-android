@@ -13,6 +13,8 @@ private const val FONT = "Noto Sans Regular"
 internal const val SELECTION_SOURCE = "selected-parcel"
 internal const val GPS_SOURCE = "gps"
 internal const val MEASUREMENT_SOURCE = "measurement"
+internal const val PHOTO_SOURCE = "inspection-photos"
+internal const val PHOTO_POINTS_LAYER = "inspection-photo-points"
 
 internal data class MapStyle(
     val baseMap: BaseMap,
@@ -43,11 +45,15 @@ internal data class MapStyle(
             layers.put(layer(AGEA_LAYER, "raster", AGEA_SOURCE))
         }
 
-        for (source in listOf(SELECTION_SOURCE, GPS_SOURCE, MEASUREMENT_SOURCE)) {
+        for (source in listOf(SELECTION_SOURCE, GPS_SOURCE, MEASUREMENT_SOURCE, PHOTO_SOURCE)) {
             sources.put(source, jsonObject("type" to "geojson", "data" to JSONObject(EMPTY_COLLECTION)))
         }
         addSelectionLayers(layers)
         addMeasurementAndGpsLayers(layers)
+        layers.put(layer(PHOTO_POINTS_LAYER, "circle", PHOTO_SOURCE, paint = jsonObject(
+            "circle-radius" to 13, "circle-stroke-width" to 2, "circle-stroke-color" to "#ffffff",
+            "circle-color" to jsonArray("case", jsonArray("get", "estimated"), "#58418b", "#71408c"),
+        )))
         return jsonObject(
             "version" to 8,
             "name" to "Catasto Italia",

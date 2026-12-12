@@ -102,6 +102,14 @@ internal class ReportPages {
         cursor = CONTENT_TOP
     }
 
+    fun beginNewPage() {
+        if (page.blocks.isNotEmpty()) begin(page.label)
+    }
+
+    fun reserveRestOfPage() {
+        cursor = CONTENT_BOTTOM
+    }
+
     fun block(height: Float, draw: (Canvas, Float) -> Unit) {
         ensure(height)
         val top = cursor

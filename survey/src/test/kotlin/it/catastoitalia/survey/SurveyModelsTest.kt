@@ -38,6 +38,22 @@ class SurveyModelsTest {
         assertTrue(archive.search(SurveyFilter(fromMillis = 101)).isEmpty())
     }
 
+    @Test
+    fun scopedSearchUsesOnlyNotesFromTheSelectedInspection() {
+        val entry = SurveyEntry("first", "Mappale", "Nota archivio", sampleParcel(), SurveyOrigin.MANUAL, null, 100,
+            setOf("a", "b"), emptyList())
+        val firstEntry = entry.copy(inspectionNotes = "Sentiero")
+        val otherEntry = entry.copy(inspectionNotes = "Cantiere")
+        val first = SurveyInspection("a", "Primo", "", 100, "", 100, listOf(firstEntry), emptyList())
+        val other = SurveyInspection("b", "Secondo", "", 100, "", 100, listOf(otherEntry), emptyList())
+        val archive = SurveyArchive(listOf(entry), listOf(first, other))
+
+        assertEquals(listOf(firstEntry), archive.search(SurveyFilter(text = "sentiero", inspectionId = "a")))
+        assertTrue(archive.search(SurveyFilter(text = "cantiere", inspectionId = "a")).isEmpty())
+        assertTrue(archive.search(SurveyFilter(text = "sentiero")).isEmpty())
+        assertTrue(archive.search(SurveyFilter(inspectionId = "missing")).isEmpty())
+    }
+
     private fun sampleParcel() = SurveyParcel(
         cadastralCode = "A898", municipality = "Bizzarone", provinceCode = "CO", section = "", sheet = 4,
         parcel = "1", annex = "", development = "", reference = "A898_000400.1", sourceVersion = "edizione1", sourceFid = 1,

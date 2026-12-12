@@ -53,9 +53,15 @@ internal fun CatastoScreen(
     var associationId by rememberSaveable { mutableStateOf<String?>(null) }
     var chooseInspectionFor by remember { mutableStateOf<CaptureStart?>(null) }
     var createInspection by rememberSaveable { mutableStateOf(false) }
+    var openInspectionId by rememberSaveable { mutableStateOf<String?>(null) }
     val association = state.survey.inspections.firstOrNull { it.id == associationId }
     val snackbar = remember { SnackbarHostState() }
     val navigationState = rememberSaveableStateHolder()
+
+    LaunchedEffect(destination, state.showWelcome) {
+        actions.onInspectionMapVisible(destination == Destination.MAP && !state.showWelcome)
+    }
+    DisposableEffect(Unit) { onDispose { actions.onInspectionMapVisible(false) } }
 
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -115,7 +121,7 @@ internal fun CatastoScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                Text("Preparazione della relazione PDF…", style = MaterialTheme.typography.bodyMedium)
+                                Text("Preparazione della relazione…", style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                         Box(Modifier.weight(1f)) {
@@ -138,9 +144,15 @@ internal fun CatastoScreen(
                                         onAddToInspection = { parcel, origin ->
                                             if (association != null) {
                                                 actions.survey.onAddInspectionParcel(association.id, parcel, origin)
+                                            } else if (state.activeInspection?.running == true) {
+                                                actions.onUseActiveInspectionParcel(parcel, origin)
                                             } else {
                                                 chooseInspectionFor = CaptureStart(parcel, origin)
                                             }
+                                        },
+                                        onOpenActiveInspection = { id ->
+                                            openInspectionId = id
+                                            destination = Destination.ARCHIVE
                                         },
                                         onReport = { reportTarget = it },
                                     )
@@ -156,12 +168,25 @@ internal fun CatastoScreen(
                                     )
                                     Destination.ARCHIVE -> SurveyArchive(
                                         state = state.survey,
-                                        actions = actions.survey,
+                                        actions = actions.survey.copy(
+                                            onStartActiveInspection = { id ->
+                                                actions.survey.onStartActiveInspection(id)
+                                                associationId = null
+                                                destination = Destination.MAP
+                                            },
+                                            onShowInspectionParcel = {
+                                                actions.survey.onShowInspectionParcel(it)
+                                                associationId = null
+                                                destination = Destination.MAP
+                                            },
+                                        ),
                                         onAddParcelToInspection = {
                                             associationId = it
                                             destination = Destination.MAP
                                         },
                                         onReport = { reportTarget = it },
+                                        openInspectionId = openInspectionId,
+                                        onInspectionOpened = { openInspectionId = null },
                                     )
                                     Destination.FAVORITES -> FavoritesScreen(
                                         state.favorites,
@@ -178,6 +203,23 @@ internal fun CatastoScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (destination == Destination.MAP && state.survey.capturePrompt == null && !state.survey.captureInProgress) {
+        state.inspectionOffer?.let { offer ->
+            InspectionOfferDialog(offer, actions, onManual = {
+                actions.onDismissInspectionOffer()
+                actions.onCloseParcel()
+            }, onRefine = {
+                actions.onDismissInspectionOffer()
+                showPosition = true
+            })
+        }
+        if (state.inspectionPhotoIds.isNotEmpty()) {
+            val inspection = state.survey.inspections.firstOrNull { it.id == state.activeInspection?.id }
+            val byId = inspection?.photos.orEmpty().associateBy { it.id }
+            InspectionMapPhotoDialog(state.inspectionPhotoIds.mapNotNull(byId::get), actions.onCloseInspectionPhoto)
         }
     }
 
@@ -361,6 +403,7 @@ private fun MapHome(
     association: InspectionInfo?,
     onFinishAssociation: () -> Unit,
     onAddToInspection: (ParcelInfo, ParcelOrigin) -> Unit,
+    onOpenActiveInspection: (String) -> Unit,
     onReport: (ReportTarget) -> Unit,
 ) {
     var dismissedOfflineHint by rememberSaveable { mutableStateOf(false) }
@@ -403,6 +446,13 @@ private fun MapHome(
                     }
                 }
                 if (showLocation) LocationSummary(state.location, onPosition)
+                state.activeInspection?.let { session ->
+                    state.survey.inspections.firstOrNull { it.id == session.id }?.let { inspection ->
+                        ActiveInspectionPanel(session, inspection, state.selectedParcel, state.selectedParcelOrigin,
+                            captureAvailable = state.survey.lockedReference == null && !state.survey.captureInProgress,
+                            actions = actions, onOpenInspection = { onOpenActiveInspection(session.id) })
+                    }
+                }
                 if (association != null) {
                     MapCard(Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(start = 12.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -444,7 +494,11 @@ private fun MapHome(
                     MapCard(Modifier.fillMaxWidth().heightIn(max = cardLimit).testTag("selected-parcel")) {
                         ParcelCard(
                             parcel = parcel, favorite = state.favorites.any { it.id == parcel.id },
-                            choices = state.selectedParcelChoices, actions = actions,
+                            choices = state.selectedParcelChoices,
+                            actions = actions.copy(survey = actions.survey.copy(onPrepareCapture = { start ->
+                                val inspection = state.activeInspection?.takeIf { it.running }
+                                actions.survey.onPrepareCapture(start.copy(inspectionId = start.inspectionId ?: inspection?.id))
+                            })),
                             origin = state.selectedParcelOrigin,
                             captureEnabled = state.survey.lockedReference == null && !state.survey.captureInProgress,
                             onAddToInspection = { onAddToInspection(parcel, state.selectedParcelOrigin) },

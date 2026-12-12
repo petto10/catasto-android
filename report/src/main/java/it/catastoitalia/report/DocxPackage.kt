@@ -33,9 +33,31 @@ internal fun writeDocx(output: OutputStream, produce: DocxPackage.() -> Unit) {
 internal class DocxPackage(private val zip: ZipOutputStream) {
     private val body = StringBuilder()
     private val images = mutableListOf<String>()
+    private var nextParagraphStartsPage = false
 
     fun text(value: String, style: String? = null) {
-        if (value.isNotBlank()) body.paragraph(value, style)
+        if (value.isNotBlank()) body.paragraph(value, style, takePageBreak())
+    }
+
+    fun pageBreak() {
+        nextParagraphStartsPage = true
+    }
+
+    private fun takePageBreak(): Boolean = nextParagraphStartsPage.also { nextParagraphStartsPage = false }
+
+    /** A row moves as a unit so captions accompany their photographs after pagination in Word. */
+    fun photoRow(columns: Int, cells: List<DocxPackage.() -> Unit>) {
+        val width = DOCUMENT_WIDTH / columns
+        body.append("""<w:tbl><w:tblPr><w:tblW w:w="$DOCUMENT_WIDTH" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="60" w:type="dxa"/><w:right w:w="60" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>""")
+        repeat(columns) { body.append("""<w:gridCol w:w="$width"/>""") }
+        body.append("</w:tblGrid><w:tr><w:trPr><w:cantSplit/></w:trPr>")
+        repeat(columns) { column ->
+            body.append("""<w:tc><w:tcPr><w:tcW w:w="$width" w:type="dxa"/></w:tcPr>""")
+            val contents = cells.getOrNull(column)
+            if (contents == null) body.append("<w:p/>") else contents()
+            body.append("</w:tc>")
+        }
+        body.append("</w:tr></w:tbl>")
     }
 
     fun table(headers: List<String>, rows: List<List<String>>, widths: List<Int>) {
@@ -66,7 +88,10 @@ internal class DocxPackage(private val zip: ZipOutputStream) {
     }
 
     /** The caller transfers ownership of [pixels]. */
-    fun image(pixels: Bitmap, label: String, widthPoints: Double, heightPoints: Double, jpeg: Boolean = false) {
+    fun image(
+        pixels: Bitmap, label: String, widthPoints: Double, heightPoints: Double,
+        jpeg: Boolean = false, keepWithNext: Boolean = false,
+    ) {
         try {
             val extension = if (jpeg) "jpeg" else "png"
             val number = images.size + 1
@@ -80,8 +105,10 @@ internal class DocxPackage(private val zip: ZipOutputStream) {
             val width = (pixels.width * emuPerPixel).roundToLong().coerceAtLeast(1)
             val height = (pixels.height * emuPerPixel).roundToLong().coerceAtLeast(1)
             val alt = label.xmlText()
+            val keep = if (keepWithNext) "<w:keepNext/>" else ""
+            val page = if (takePageBreak()) "<w:pageBreakBefore/>" else ""
             body.append(
-                """<w:p><w:pPr><w:pStyle w:val="Illustration"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$width" cy="$height"/><wp:docPr id="$number" name="Immagine $number" descr="$alt"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="$PICTURE_NS"><pic:pic><pic:nvPicPr><pic:cNvPr id="$number" name="immagine-$number.$extension"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImage$number"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$width" cy="$height"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>""",
+                """<w:p><w:pPr><w:pStyle w:val="Illustration"/>$keep$page</w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="$width" cy="$height"/><wp:docPr id="$number" name="Immagine $number" descr="$alt"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="$PICTURE_NS"><pic:pic><pic:nvPicPr><pic:cNvPr id="$number" name="immagine-$number.$extension"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdImage$number"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="$width" cy="$height"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>""",
             )
         } finally {
             pixels.recycle()
@@ -89,7 +116,7 @@ internal class DocxPackage(private val zip: ZipOutputStream) {
     }
 
     fun signature() {
-        body.append("<w:p><w:pPr><w:pStyle w:val=\"Signature\"/></w:pPr><w:r><w:t>Firma</w:t></w:r></w:p>")
+        text("Firma", "Signature")
     }
 
     fun complete() {
@@ -123,9 +150,14 @@ internal class DocxPackage(private val zip: ZipOutputStream) {
     }
 }
 
-private fun StringBuilder.paragraph(value: String, style: String?) = apply {
+private fun StringBuilder.paragraph(value: String, style: String?, pageBreak: Boolean = false) = apply {
     append("<w:p>")
-    if (style != null) append("<w:pPr><w:pStyle w:val=\"$style\"/></w:pPr>")
+    if (style != null || pageBreak) {
+        append("<w:pPr>")
+        if (style != null) append("<w:pStyle w:val=\"$style\"/>")
+        if (pageBreak) append("<w:pageBreakBefore/>")
+        append("</w:pPr>")
+    }
     append("<w:r>")
     value.lineSequence().forEachIndexed { index, line ->
         if (index > 0) append("<w:br/>")
@@ -170,6 +202,8 @@ private val styles = """
         <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="110"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:color w:val="1D5642"/><w:sz w:val="25"/></w:rPr></w:style>
         <w:style w:type="paragraph" w:styleId="Letterhead"><w:name w:val="Intestazione"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:after="60"/></w:pPr><w:rPr><w:b/><w:color w:val="1D5642"/></w:rPr></w:style>
         <w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="Caption"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="105"/></w:pPr><w:rPr><w:color w:val="415750"/><w:sz w:val="19"/></w:rPr></w:style>
+        <w:style w:type="paragraph" w:styleId="PhotoTitle"><w:name w:val="Numero foto"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="120" w:after="70"/></w:pPr><w:rPr><w:b/><w:color w:val="164133"/><w:sz w:val="22"/></w:rPr></w:style>
+        <w:style w:type="paragraph" w:styleId="PhotoCaption"><w:name w:val="Dettagli foto"/><w:basedOn w:val="Caption"/><w:pPr><w:keepNext/><w:spacing w:after="55"/></w:pPr></w:style>
         <w:style w:type="paragraph" w:styleId="Illustration"><w:name w:val="Illustrazione"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="120"/><w:jc w:val="center"/></w:pPr></w:style>
         <w:style w:type="paragraph" w:styleId="TableText"><w:name w:val="Cella"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="50" w:after="60"/></w:pPr><w:rPr><w:sz w:val="20"/></w:rPr></w:style>
         <w:style w:type="paragraph" w:styleId="TableHeader"><w:name w:val="Intestazione tabella"/><w:basedOn w:val="TableText"/><w:rPr><w:b/><w:color w:val="164133"/></w:rPr></w:style>

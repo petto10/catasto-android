@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.io.File
 
-internal class SurveyDatabase(context: Context, databaseFile: File) : SQLiteOpenHelper(context, databaseFile.absolutePath, null, 2) {
+internal class SurveyDatabase(context: Context, databaseFile: File) : SQLiteOpenHelper(context, databaseFile.absolutePath, null, 3) {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.setForeignKeyConstraintsEnabled(true)
@@ -39,13 +39,15 @@ internal class SurveyDatabase(context: Context, databaseFile: File) : SQLiteOpen
                 created_at INTEGER NOT NULL,
                 operator_profile TEXT,
                 category_id TEXT,
-                category_name TEXT
+                category_name TEXT,
+                suggested_interventions TEXT NOT NULL DEFAULT ''
             )
         """.trimIndent())
         db.execSQL("""
             CREATE TABLE inspection_entries (
                 inspection_id TEXT NOT NULL REFERENCES inspections(id) ON DELETE CASCADE,
                 entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+                notes TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (inspection_id, entry_id)
             )
         """.trimIndent())
@@ -61,6 +63,10 @@ internal class SurveyDatabase(context: Context, databaseFile: File) : SQLiteOpen
                 origin TEXT NOT NULL,
                 selection_fix TEXT,
                 shot_fix TEXT,
+                operator_fix TEXT,
+                description TEXT NOT NULL DEFAULT '',
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                association_corrections TEXT,
                 entry_id TEXT REFERENCES entries(id) ON DELETE CASCADE,
                 inspection_id TEXT REFERENCES inspections(id) ON DELETE SET NULL
             )
@@ -78,17 +84,27 @@ internal class SurveyDatabase(context: Context, databaseFile: File) : SQLiteOpen
                 selection_fix TEXT,
                 entry_id TEXT REFERENCES entries(id) ON DELETE CASCADE,
                 inspection_id TEXT REFERENCES inspections(id) ON DELETE CASCADE,
-                started_at INTEGER NOT NULL
+                started_at INTEGER NOT NULL,
+                operator_fix TEXT
             )
         """.trimIndent())
         db.execSQL("CREATE TABLE media_cleanup (id TEXT PRIMARY KEY NOT NULL)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == 2) { "Migrazione archivio sopralluoghi mancante da $oldVersion a $newVersion" }
-        db.execSQL("ALTER TABLE inspections ADD COLUMN operator_profile TEXT")
-        db.execSQL("ALTER TABLE inspections ADD COLUMN category_id TEXT")
-        db.execSQL("ALTER TABLE inspections ADD COLUMN category_name TEXT")
+        check(oldVersion in 1 until newVersion && newVersion == 3) { "Migrazione archivio sopralluoghi mancante da $oldVersion a $newVersion" }
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE inspections ADD COLUMN operator_profile TEXT")
+            db.execSQL("ALTER TABLE inspections ADD COLUMN category_id TEXT")
+            db.execSQL("ALTER TABLE inspections ADD COLUMN category_name TEXT")
+        }
+        db.execSQL("ALTER TABLE inspections ADD COLUMN suggested_interventions TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE inspection_entries ADD COLUMN notes TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE photos ADD COLUMN operator_fix TEXT")
+        db.execSQL("ALTER TABLE photos ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE photos ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE photos ADD COLUMN association_corrections TEXT")
+        db.execSQL("ALTER TABLE pending_capture ADD COLUMN operator_fix TEXT")
     }
 }
 
@@ -141,14 +157,15 @@ internal fun SQLiteDatabase.readPending(): PendingCapture? = rows("SELECT * FROM
         entryId = it.nullableText("entry_id"),
         inspectionId = it.nullableText("inspection_id"),
         startedAtMillis = it.number("started_at"),
+        operatorFix = it.fix("operator_fix"),
     )
 }.singleOrNull()
 
 internal fun SQLiteDatabase.readArchive(): SurveyArchive {
-    val links = rows("SELECT entry_id, inspection_id FROM inspection_entries") {
-        it.text("entry_id") to it.text("inspection_id")
-    }.groupBy({ it.first }, { it.second })
-    val photos = rows("SELECT * FROM photos ORDER BY captured_at DESC, id") {
+    val links = rows("SELECT entry_id, inspection_id, notes FROM inspection_entries") {
+        Triple(it.text("entry_id"), it.text("inspection_id"), it.text("notes"))
+    }.groupBy({ it.first }, { it.second to it.third })
+    val photos = rows("SELECT * FROM photos ORDER BY sort_order, captured_at DESC, id") {
         SurveyPhoto(
             id = it.text("id"),
             originalRelativePath = it.text("original_path"),
@@ -161,6 +178,10 @@ internal fun SQLiteDatabase.readArchive(): SurveyArchive {
             shotFix = it.fix("shot_fix"),
             entryId = it.nullableText("entry_id"),
             inspectionId = it.nullableText("inspection_id"),
+            operatorFix = it.fix("operator_fix"),
+            description = it.text("description"),
+            sortOrder = it.number("sort_order"),
+            associationCorrections = it.nullableText("association_corrections")?.let(::decodeCorrections).orEmpty(),
         )
     }
     val photosByEntry = photos.groupBy { it.entryId }
@@ -175,7 +196,7 @@ internal fun SQLiteDatabase.readArchive(): SurveyArchive {
             origin = it.origin(),
             fix = it.fix("selection_fix"),
             createdAtMillis = it.number("created_at"),
-            inspectionIds = links[id].orEmpty().toSet(),
+            inspectionIds = links[id].orEmpty().mapTo(linkedSetOf()) { it.first },
             photos = photosByEntry[id].orEmpty(),
         )
     }
@@ -184,7 +205,10 @@ internal fun SQLiteDatabase.readArchive(): SurveyArchive {
     val inspections = rows("SELECT * FROM inspections ORDER BY date DESC, created_at DESC, id") {
         val id = it.text("id")
         val linkedEntries = entriesByInspection[id].orEmpty().map { entry ->
-            entry.copy(photos = entry.photos.filter { photo -> photo.inspectionId == null || photo.inspectionId == id })
+            entry.copy(
+                photos = entry.photos.filter { photo -> photo.inspectionId == null || photo.inspectionId == id },
+                inspectionNotes = links[entry.id]?.firstOrNull { link -> link.first == id }?.second,
+            )
         }
         val linkedPhotos = linkedEntries.flatMap(SurveyEntry::photos)
         SurveyInspection(
@@ -196,11 +220,12 @@ internal fun SQLiteDatabase.readArchive(): SurveyArchive {
             createdAtMillis = it.number("created_at"),
             entries = linkedEntries,
             photos = (photosByInspection[id].orEmpty() + linkedPhotos).distinctBy(SurveyPhoto::id)
-                .sortedByDescending(SurveyPhoto::capturedAtMillis),
+                .sortedWith(compareBy(SurveyPhoto::sortOrder).thenByDescending(SurveyPhoto::capturedAtMillis).thenBy(SurveyPhoto::id)),
             category = it.nullableText("category_id")?.let { categoryId ->
                 it.nullableText("category_name")?.let { name -> InspectionCategory(categoryId, name) }
             },
             operator = it.nullableText("operator_profile")?.let(::decodeOperatorProfile),
+            suggestedInterventions = it.text("suggested_interventions"),
         )
     }
     return SurveyArchive(entries, inspections)

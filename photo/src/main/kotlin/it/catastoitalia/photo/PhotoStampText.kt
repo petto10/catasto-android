@@ -49,7 +49,7 @@ internal fun stampLines(stamp: PhotoStamp, captureMillis: Long): List<String> = 
             add("Punto del mappale (selezione manuale)")
             add(coordinates)
         } else {
-            add("Rilievo · $coordinates")
+            add("Rilievo originario · $coordinates")
         }
     } else {
         add("Coordinate del rilievo non disponibili")
@@ -59,6 +59,29 @@ internal fun stampLines(stamp: PhotoStamp, captureMillis: Long): List<String> = 
         if (accuracy == null) "Precisione GPS non disponibile"
         else "Precisione GPS stimata · ± ${String.format(Locale.ITALY, "%.1f", accuracy)} m",
     )
+    if (stamp.showOperatorPosition) {
+        val operator = stamp.operatorPosition?.takeIf {
+            it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0
+        }
+        if (operator == null) {
+            add("GPS operatore prima dello scatto · non disponibile")
+        } else {
+            add("GPS operatore prima dello scatto")
+            val operatorAccuracy = operator.accuracyMetres?.takeIf { it.isFinite() && it >= 0.0 }
+            val precision = operatorAccuracy?.let { "± ${String.format(Locale.ITALY, "%.1f", it)} m" }
+                ?: "precisione non disponibile"
+            add("${angle(operator.latitude, "N", "S")} · ${angle(operator.longitude, "E", "O")} · $precision")
+            add(
+                when (operator.boundaryAssessment) {
+                    "RELIABLE" -> "GPS pre-scatto compatibile con il mappale"
+                    "BORDER" -> "GPS pre-scatto vicino a un confine"
+                    "CAUTION_GENERIC" -> "Compatibilità catastale da verificare"
+                    "AMBIGUOUS" -> "Compatibilità catastale incerta"
+                    else -> "Compatibilità catastale non valutata"
+                },
+            )
+        }
+    }
     add("Scatto · ${ITALIAN_CAPTURE_DATE.format(Instant.ofEpochMilli(captureMillis))}")
 }
 

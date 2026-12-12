@@ -36,7 +36,7 @@ class AppUpdateVerificationTest {
             assertEquals(APP_ID, apk.packageName)
             assertTrue(apk.signers.isNotEmpty())
             val release = UpdateRelease("v${apk.versionName}", apk.code, file.length(), "", null)
-            val previous = InstalledVersion("0.2.2-alpha01", 4, usesReleaseCertificate = true)
+            val previous = InstalledVersion("0.3.0-beta.1", 5, usesReleaseCertificate = true)
             val debugSignatureError = assertThrows(InvalidUpdate::class.java) { verifyIdentity(apk, release, previous) }
             assertEquals("Certificato di firma dell’APK incompatibile.", debugSignatureError.message)
 

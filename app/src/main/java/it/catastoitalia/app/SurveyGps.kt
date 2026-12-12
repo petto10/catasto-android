@@ -7,21 +7,29 @@ import it.catastoitalia.app.ui.SurveyGpsObservation
 import it.catastoitalia.survey.SurveyFix
 import it.catastoitalia.survey.SurveyOrigin
 
+private val positionSignals = setOf(GpsSignal.GOOD, GpsSignal.LIMITED, GpsSignal.WEAK, GpsSignal.INSUFFICIENT)
+
 internal fun SurveyGpsObservation.freshAt(nowMillis: Long): Boolean =
-    nowMillis - elapsedMillis in 0 until MAX_FIX_AGE_MILLIS
+    nowMillis - elapsedMillis in 0 until MAX_FIX_AGE_MILLIS && quality in positionSignals &&
+        reading.latitude in -90.0..90.0 && reading.longitude in -180.0..180.0 &&
+        reading.accuracyMetres?.let { it.isFinite() && it >= 0.0 } != false
 
 internal fun SurveyGpsObservation.readingFor(parcelId: String): RecordedFix {
     val match = parcelMatches?.get(parcelId)
+    val certainty = match?.certainty ?: parcelMatches?.let { PositionCertainty.AMBIGUOUS }
     return reading.copy(
-        certainty = match?.certainty ?: parcelMatches?.let { PositionCertainty.AMBIGUOUS },
-        boundaryDistanceMetres = match?.boundaryDistanceMetres,
+        certainty = if (certainty == PositionCertainty.RELIABLE && reading.accuracyMetres == null) {
+            PositionCertainty.CAUTION_GENERIC
+        } else certainty,
+        boundaryDistanceMetres = match?.boundaryDistanceMetres?.takeIf { it.isFinite() && it >= 0.0 },
     )
 }
 
 internal fun SurveyGpsObservation.requiresAcknowledgement(parcelId: String): Boolean {
-    val certainty = readingFor(parcelId).certainty
-    return quality == GpsSignal.WEAK || quality == GpsSignal.INSUFFICIENT ||
-        certainty == PositionCertainty.BORDER || certainty == PositionCertainty.AMBIGUOUS
+    val position = readingFor(parcelId)
+    return quality == GpsSignal.WEAK || quality == GpsSignal.INSUFFICIENT || position.accuracyMetres == null ||
+        position.certainty == PositionCertainty.BORDER || position.certainty == PositionCertainty.CAUTION_GENERIC ||
+        position.certainty == PositionCertainty.AMBIGUOUS
 }
 
 internal fun SurveyGpsObservation.freezeFor(parcelId: String, nowMillis: Long): SurveyFix? {

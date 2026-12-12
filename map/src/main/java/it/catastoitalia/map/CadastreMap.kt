@@ -3,6 +3,11 @@ package it.catastoitalia.map
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -66,12 +71,15 @@ fun CadastreMap(
     onMapError: (String) -> Unit = {},
     visible: Boolean = true,
     orthoOpacity: Float = 1f,
+    photos: List<MapPhoto> = emptyList(),
+    onPhotosTap: (List<String>) -> Unit = {},
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val latestTap by rememberUpdatedState(onTap)
     val latestIdle by rememberUpdatedState(onCameraIdle)
     val latestError by rememberUpdatedState(onMapError)
+    val latestPhotosTap by rememberUpdatedState(onPhotosTap)
     val useNetwork = onlineMaps && baseMap != BaseMap.CADASTRAL
     val connected = rememberInternetConnection(context, visible && useNetwork)
     val remoteBase = useNetwork && connected
@@ -89,6 +97,7 @@ fun CadastreMap(
         closeMeasurement = closeMeasurement,
         camera = camera,
         orthoOpacity = orthoOpacity.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 1f,
+        photos = photos,
     )
     key(owner) {
         AndroidView(
@@ -99,6 +108,7 @@ fun CadastreMap(
                     initial = cameraMemory,
                     saveCamera = { cameraMemory = it },
                     onTap = { latestTap(it) },
+                    onPhotosTap = { latestPhotosTap(it) },
                     onCameraIdle = { latestIdle(it) },
                     onMapError = { latestError(it) },
                 )
@@ -121,6 +131,7 @@ private data class MapContent(
     val closeMeasurement: Boolean,
     val camera: MapCamera?,
     val orthoOpacity: Float,
+    val photos: List<MapPhoto>,
 )
 
 private data class CameraMemory(val visible: MapCamera, val lastCommand: MapCamera?)
@@ -149,6 +160,7 @@ private class HostedMapView(
     initial: CameraMemory,
     private val saveCamera: (CameraMemory) -> Unit,
     private val onTap: (MapPoint) -> Unit,
+    private val onPhotosTap: (List<String>) -> Unit,
     private val onCameraIdle: (MapCamera) -> Unit,
     private val onMapError: (String) -> Unit,
 ) : MapView(context, mapOptions(context, initial.visible)), DefaultLifecycleObserver {
@@ -173,9 +185,33 @@ private class HostedMapView(
     private var lastPackages: List<MapPackage>? = null
     private var lastViewport: ViewArea? = null
     private var nearby: List<MapPackage> = emptyList()
+    private var photoLabels: List<PhotoMarker> = emptyList()
+    private val labelSize = 11f * resources.displayMetrics.density
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+        textSize = labelSize
+    }
+    private val photoCameraListener = MapLibreMap.OnCameraMoveListener {
+        if (resumed && !released && photoLabels.isNotEmpty()) postInvalidateOnAnimation()
+    }
     private val tapListener = MapLibreMap.OnMapClickListener { coordinate ->
-        if (resumed && !released) onTap(coordinate.point())
+        if (resumed && !released) {
+            val photos = photoIdsAt(coordinate)
+            if (photos.isNotEmpty()) onPhotosTap(photos) else onTap(coordinate.point())
+        }
         true
+    }
+
+    private fun photoIdsAt(coordinate: LatLng): List<String> {
+        val map = nativeMap ?: return emptyList()
+        if (loadingStyle || rendered == null || desired?.photos.isNullOrEmpty()) return emptyList()
+        val point = map.projection.toScreenLocation(coordinate)
+        val radius = 16f * resources.displayMetrics.density
+        val hit = RectF(point.x - radius, point.y - radius, point.x + radius, point.y + radius)
+        return map.queryRenderedFeatures(hit, PHOTO_POINTS_LAYER)
+            .flatMap { it.getStringProperty("photos").orEmpty().split(',') }.filter(String::isNotEmpty).distinct()
     }
     private val idleListener = MapLibreMap.OnCameraIdleListener { recordViewport(notify = true) }
     private val errorListener = OnDidFailLoadingMapListener {
@@ -207,6 +243,7 @@ private class HostedMapView(
             if (released) return@getMapAsync
             nativeMap = map
             map.addOnMapClickListener(tapListener)
+            map.addOnCameraMoveListener(photoCameraListener)
             map.addOnCameraIdleListener(idleListener)
             requestRender()
         }
@@ -214,12 +251,31 @@ private class HostedMapView(
 
     fun update(visible: Boolean, content: MapContent) {
         if (released) return
+        if (desired?.photos != content.photos) {
+            photoLabels = photoMarkers(content.photos)
+            invalidate()
+        }
         visibleTab = visible
         desired = content
         // The texture stays attached while another tab is open. It doesn't render or receive touches there.
         visibility = if (visible) View.VISIBLE else View.INVISIBLE
         syncLifecycle(owner.lifecycle.currentState)
         requestRender()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (!resumed || released || loadingStyle || rendered == null || photoLabels.isEmpty()) return
+        val projection = nativeMap?.projection ?: return
+        val padding = 13f * resources.displayMetrics.density
+        for (marker in photoLabels) {
+            val point = projection.toScreenLocation(LatLng(marker.point.latitude, marker.point.longitude))
+            if (point.x !in -padding..(width + padding) || point.y !in -padding..(height + padding)) continue
+            labelPaint.textSize = labelSize
+            val measured = labelPaint.measureText(marker.number)
+            if (measured > 1.65f * padding) labelPaint.textSize *= 1.65f * padding / measured
+            canvas.drawText(marker.number, point.x, point.y - (labelPaint.ascent() + labelPaint.descent()) / 2f, labelPaint)
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -279,6 +335,7 @@ private class HostedMapView(
         owner.lifecycle.removeObserver(this)
         context.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
         nativeMap?.removeOnMapClickListener(tapListener)
+        nativeMap?.removeOnCameraMoveListener(photoCameraListener)
         nativeMap?.removeOnCameraIdleListener(idleListener)
         removeOnDidFailLoadingMapListener(errorListener)
         nativeMap = null
@@ -329,6 +386,7 @@ private class HostedMapView(
             nearby = visiblePackages(content.packages, viewport)
         }
         current.update(content, nearby)
+        if (photoLabels.isNotEmpty()) invalidate()
     }
 
     private fun recordViewport(notify: Boolean) {
@@ -368,6 +426,9 @@ private class LiveStyle(val style: Style, configuration: MapStyle) {
             style.getSourceAs<GeoJsonSource>(SELECTION_SOURCE)?.setGeoJson(geometry)
         }
         if (old?.gps != content.gps) style.getSourceAs<GeoJsonSource>(GPS_SOURCE)?.setGeoJson(content.gps.geoJson())
+        if (old?.photos != content.photos) {
+            style.getSourceAs<GeoJsonSource>(PHOTO_SOURCE)?.setGeoJson(photoGeoJson(photoMarkers(content.photos)))
+        }
         if (old?.measurement != content.measurement || old.closeMeasurement != content.closeMeasurement) {
             style.getSourceAs<GeoJsonSource>(MEASUREMENT_SOURCE)
                 ?.setGeoJson(measurementGeoJson(content.measurement, content.closeMeasurement))

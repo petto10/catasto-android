@@ -6,7 +6,7 @@ on:
       version:
         description: Versione da preparare, incluso il prefisso v
         required: true
-        default: v0.3.0-beta.1
+        default: v0.5.0-beta.1
         type: string
       verification_run:
         description: ID della verifica automatica riuscita su main per lo stesso commit
@@ -137,14 +137,11 @@ jobs:
           # Public certificate fingerprint of the first published update chain.
           [[ "$certificate" == 7f99420ffb4ebfde4c5ded9836b33803f7583a31afc2de1f64bc7f90facfdde9 ]]
           notes="$RUNNER_TEMP/catasto-release-notes.md"
-          awk -v heading="## $VERSION" '$0 == heading { section=1; next } section && /^## / { exit } section' CHANGELOG.md > "$notes"
-          test -s "$notes"
           package=$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "build/signed/$apk" | awk '/^package: /')
           grep -Fq "name='it.catastoitalia.app'" <<< "$package"
           grep -Fq "versionName='${VERSION#v}'" <<< "$package"
           version_code=$(sed -n "s/.* versionCode='\([0-9][0-9]*\)'.*/\1/p" <<< "$package")
-          [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
-          printf '\n<!-- catasto-version-code: %s -->\n' "$version_code" >> "$notes"
+          bash .github/scripts/release-notes.sh "$VERSION" "$version_code" "$notes"
           prerelease=false
           if [[ "$VERSION" == *-* ]]; then prerelease=true; fi
 

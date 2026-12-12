@@ -40,6 +40,24 @@ class SurveyGpsObservationTest {
     }
 
     @Test
+    fun unstableOrMalformedReadingsCannotBeLockedBeforeOpeningTheCamera() {
+        assertNull(latest.copy(quality = GpsSignal.UNSTABLE).freezeFor("mappale", 14_000L))
+        assertNull(latest.copy(reading = latest.reading.copy(latitude = Double.NaN)).freezeFor("mappale", 14_000L))
+        assertNull(latest.copy(reading = latest.reading.copy(accuracyMetres = -1.0)).freezeFor("mappale", 14_000L))
+    }
+
+    @Test
+    fun unknownPrecisionAndCautionRequireConfirmationWithoutRejectingCoordinates() {
+        val reading = latest.copy(reading = latest.reading.copy(accuracyMetres = null))
+        assertTrue(reading.requiresAcknowledgement("mappale"))
+        val saved = requireNotNull(reading.freezeFor("mappale", 14_000L))
+        assertEquals(45.8, saved.latitude, 0.0)
+        assertEquals("CAUTION_GENERIC", saved.assessment)
+        val caution = latest.copy(parcelMatches = mapOf("mappale" to SurveyGpsMatch(PositionCertainty.CAUTION_GENERIC, 14.0)))
+        assertTrue(caution.requiresAcknowledgement("mappale"))
+    }
+
+    @Test
     fun weakSignalRequiresConfirmationWithoutInventingPrecision() {
         val weak = latest.copy(quality = GpsSignal.WEAK, reading = latest.reading.copy(accuracyMetres = 80.0), parcelMatches = null)
         assertTrue(weak.requiresAcknowledgement("mappale"))
