@@ -81,7 +81,6 @@ internal fun measurementGeoJson(points: List<MapPoint>, closed: Boolean): String
 
 internal data class PhotoMarker(val point: MapPoint, val photos: List<MapPhoto>) {
     val number = photos.first().number.toString() + if (photos.size > 1) "+" else ""
-    val imageId = "inspection-photo-number-$number"
 }
 
 internal fun photoMarkers(photos: List<MapPhoto>): List<PhotoMarker> =
@@ -94,8 +93,8 @@ internal fun photoGeoJson(markers: List<PhotoMarker>): String {
         features.put(jsonObject(
             "type" to "Feature",
             "geometry" to jsonObject("type" to "Point", "coordinates" to marker.point.toJson()),
-            "properties" to jsonObject("number" to marker.number, "number_image" to marker.imageId,
-                "photos" to marker.photos.joinToString(",") { it.id }, "estimated" to marker.photos.all(MapPhoto::estimated)),
+            "properties" to jsonObject("photos" to marker.photos.joinToString(",") { it.id },
+                "estimated" to marker.photos.all(MapPhoto::estimated)),
         ))
     }
     return featureCollection(features)

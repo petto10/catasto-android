@@ -71,7 +71,8 @@ internal fun ActiveInspectionPanel(
                     Text(inspection.details.title, style = MaterialTheme.typography.titleSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("active-inspection-title"))
                     val status = if (session.running) "In corso" else "Sospeso"
-                    Text("$status · ${durationLabel(session.elapsedAt(now))} · ${inspection.parcels.size} mappali · ${inspection.photos.size} foto",
+                    val parcelCount = if (inspection.parcels.size == 1) "1 mappale" else "${inspection.parcels.size} mappali"
+                    Text("$status · ${durationLabel(session.elapsedAt(now))} · $parcelCount · ${inspection.photos.size} foto",
                         style = MaterialTheme.typography.bodySmall)
                 }
                 IconButton(onClick = { menu = true }, modifier = Modifier.testTag("active-inspection-options")) {

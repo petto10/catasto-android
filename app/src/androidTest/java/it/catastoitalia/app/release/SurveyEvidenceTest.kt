@@ -3,6 +3,7 @@ package it.catastoitalia.app.release
 import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.RectF
 import android.os.Build
@@ -230,25 +231,43 @@ class SurveyEvidenceTest {
         assertEquals(offset.latitude, requireNotNull(markers[ids[1]]).point.latitude, 1e-8)
         assertTrue(requireNotNull(markers[ids[1]]).estimated)
         compose.runOnIdle { model.closeParcel() }
+        var markerCenters = emptyList<Pair<Int, Int>>()
         compose.waitUntil(20_000) {
             compose.runOnIdle {
-                var idsInMap: Set<String> = emptySet()
-                var idsWithNumber: Set<String> = emptySet()
-                compose.activity.window.decorView.findNativeMapView()?.getMapAsync { map ->
+                val mapView = compose.activity.window.decorView.findNativeMapView() ?: return@runOnIdle false
+                mapView.getMapAsync { map ->
                     val points = listOf(exif, offset).map { map.projection.toScreenLocation(LatLng(it.latitude, it.longitude)) }
                     val bounds = RectF(points.minOf { it.x } - 28, points.minOf { it.y } - 28,
                         points.maxOf { it.x } + 28, points.maxOf { it.y } + 28)
-                    idsInMap = map.queryRenderedFeatures(bounds, "inspection-photo-points")
+                    val idsInMap = map.queryRenderedFeatures(bounds, "inspection-photo-points")
                         .flatMap { it.getStringProperty("photos").split(',') }.toSet()
-                    idsWithNumber = map.queryRenderedFeatures(bounds, "inspection-photo-numbers")
-                        .filter { feature -> feature.getStringProperty("number").toIntOrNull() != null }
-                        .flatMap { it.getStringProperty("photos").split(',') }.toSet()
+                    if (ids.take(2).all(idsInMap::contains)) {
+                        val origin = IntArray(2).also(mapView::getLocationInWindow)
+                        markerCenters = points.map { (it.x.toInt() + origin[0]) to (it.y.toInt() + origin[1]) }
+                    }
                 }
-                ids.take(2).all { it in idsInMap && it in idsWithNumber }
+                markerCenters.size == 2
             }
         }
         compose.waitUntil(12_000) { !existsText("Mappale salvato nell’archivio.") }
-        capture(evidence.resolve("sopralluogo-attivo.png"))
+        val screenshot = evidence.resolve("sopralluogo-attivo.png")
+        capture(screenshot)
+        val pixels = requireNotNull(BitmapFactory.decodeFile(screenshot.path))
+        try {
+            val radius = (5f * context.resources.displayMetrics.density).toInt()
+            for ((x, y) in markerCenters) {
+                var white = 0
+                var purple = 0
+                for (column in x - radius..x + radius) for (row in y - radius..y + radius) {
+                    val color = pixels.getPixel(column, row)
+                    if (Color.red(color) > 240 && Color.green(color) > 240 && Color.blue(color) > 240) white++
+                    if (Color.green(color) in 55..75 && Color.blue(color) in 125..155) purple++
+                }
+                assertTrue("Numero assente nel disco fotografico ($x, $y): $white pixel chiari, $purple viola", white > 6 && purple > 30)
+            }
+        } finally {
+            pixels.recycle()
+        }
         compose.onNodeWithTag("active-inspection-options").activate()
         compose.onNodeWithTag("active-inspection-pause").activate()
         compose.onNodeWithTag("active-inspection-resume").assertIsDisplayed()

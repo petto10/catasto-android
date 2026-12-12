@@ -1,6 +1,8 @@
 package it.catastoitalia.app.ui
 
 import android.content.Context
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
@@ -11,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -55,8 +58,10 @@ class TermsGateTest {
                 waitForTag("terms-check")
                 compose.onNodeWithTag("terms-check").assertIsOff()
                 compose.onNodeWithTag("terms-accept").assertIsNotEnabled()
-                compose.onNodeWithTag("terms-privacy").performClick()
-                compose.waitUntil(10_000) { compose.onAllNodesWithText("Ambito").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag("terms-privacy").assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+                waitForTag("legal-document-text")
+                compose.waitUntil(20_000) { compose.onAllNodesWithText("Ambito").fetchSemanticsNodes().isNotEmpty() }
                 compose.onNodeWithText("Chiudi").performClick()
                 compose.onNodeWithTag("terms-check").assertIsOff()
 

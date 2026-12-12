@@ -54,9 +54,6 @@ internal data class MapStyle(
             "circle-radius" to 13, "circle-stroke-width" to 2, "circle-stroke-color" to "#ffffff",
             "circle-color" to jsonArray("case", jsonArray("get", "estimated"), "#58418b", "#71408c"),
         )))
-        layers.put(layer("inspection-photo-numbers", "symbol", PHOTO_SOURCE, layout = jsonObject(
-            "icon-image" to jsonArray("get", "number_image"), "icon-allow-overlap" to true, "icon-ignore-placement" to true,
-        )))
         return jsonObject(
             "version" to 8,
             "name" to "Catasto Italia",

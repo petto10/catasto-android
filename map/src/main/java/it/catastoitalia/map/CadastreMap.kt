@@ -3,7 +3,6 @@ package it.catastoitalia.map
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -14,7 +13,6 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
-import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.View
 import androidx.compose.runtime.Composable
@@ -187,6 +185,17 @@ private class HostedMapView(
     private var lastPackages: List<MapPackage>? = null
     private var lastViewport: ViewArea? = null
     private var nearby: List<MapPackage> = emptyList()
+    private var photoLabels: List<PhotoMarker> = emptyList()
+    private val labelSize = 11f * resources.displayMetrics.density
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+        textSize = labelSize
+    }
+    private val photoCameraListener = MapLibreMap.OnCameraMoveListener {
+        if (resumed && !released && photoLabels.isNotEmpty()) postInvalidateOnAnimation()
+    }
     private val tapListener = MapLibreMap.OnMapClickListener { coordinate ->
         if (resumed && !released) {
             val photos = photoIdsAt(coordinate)
@@ -234,6 +243,7 @@ private class HostedMapView(
             if (released) return@getMapAsync
             nativeMap = map
             map.addOnMapClickListener(tapListener)
+            map.addOnCameraMoveListener(photoCameraListener)
             map.addOnCameraIdleListener(idleListener)
             requestRender()
         }
@@ -241,12 +251,31 @@ private class HostedMapView(
 
     fun update(visible: Boolean, content: MapContent) {
         if (released) return
+        if (desired?.photos != content.photos) {
+            photoLabels = photoMarkers(content.photos)
+            invalidate()
+        }
         visibleTab = visible
         desired = content
         // The texture stays attached while another tab is open. It doesn't render or receive touches there.
         visibility = if (visible) View.VISIBLE else View.INVISIBLE
         syncLifecycle(owner.lifecycle.currentState)
         requestRender()
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (!resumed || released || loadingStyle || rendered == null || photoLabels.isEmpty()) return
+        val projection = nativeMap?.projection ?: return
+        val padding = 13f * resources.displayMetrics.density
+        for (marker in photoLabels) {
+            val point = projection.toScreenLocation(LatLng(marker.point.latitude, marker.point.longitude))
+            if (point.x !in -padding..(width + padding) || point.y !in -padding..(height + padding)) continue
+            labelPaint.textSize = labelSize
+            val measured = labelPaint.measureText(marker.number)
+            if (measured > 1.65f * padding) labelPaint.textSize *= 1.65f * padding / measured
+            canvas.drawText(marker.number, point.x, point.y - (labelPaint.ascent() + labelPaint.descent()) / 2f, labelPaint)
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -306,6 +335,7 @@ private class HostedMapView(
         owner.lifecycle.removeObserver(this)
         context.applicationContext.unregisterComponentCallbacks(memoryCallbacks)
         nativeMap?.removeOnMapClickListener(tapListener)
+        nativeMap?.removeOnCameraMoveListener(photoCameraListener)
         nativeMap?.removeOnCameraIdleListener(idleListener)
         removeOnDidFailLoadingMapListener(errorListener)
         nativeMap = null
@@ -356,6 +386,7 @@ private class HostedMapView(
             nearby = visiblePackages(content.packages, viewport)
         }
         current.update(content, nearby)
+        if (photoLabels.isNotEmpty()) invalidate()
     }
 
     private fun recordViewport(notify: Boolean) {
@@ -383,7 +414,6 @@ private class HostedMapView(
 private class LiveStyle(val style: Style, configuration: MapStyle) {
     private val sources = CadastralSources(style, configuration.dark, configuration.baseMap == BaseMap.SATELLITE)
     private var previous: MapContent? = null
-    private var photoImages: Set<String> = emptySet()
 
     fun update(content: MapContent, nearby: List<MapPackage>) {
         sources.update(nearby, content.parcels)
@@ -396,44 +426,15 @@ private class LiveStyle(val style: Style, configuration: MapStyle) {
             style.getSourceAs<GeoJsonSource>(SELECTION_SOURCE)?.setGeoJson(geometry)
         }
         if (old?.gps != content.gps) style.getSourceAs<GeoJsonSource>(GPS_SOURCE)?.setGeoJson(content.gps.geoJson())
-        if (old?.photos != content.photos) updatePhotos(content.photos)
+        if (old?.photos != content.photos) {
+            style.getSourceAs<GeoJsonSource>(PHOTO_SOURCE)?.setGeoJson(photoGeoJson(photoMarkers(content.photos)))
+        }
         if (old?.measurement != content.measurement || old.closeMeasurement != content.closeMeasurement) {
             style.getSourceAs<GeoJsonSource>(MEASUREMENT_SOURCE)
                 ?.setGeoJson(measurementGeoJson(content.measurement, content.closeMeasurement))
         }
         previous = content
     }
-
-    private fun updatePhotos(photos: List<MapPhoto>) {
-        val source = style.getSourceAs<GeoJsonSource>(PHOTO_SOURCE) ?: return
-        val markers = photoMarkers(photos)
-        val numbers = markers.associate { it.imageId to it.number }
-        for ((id, number) in numbers) {
-            if (id in photoImages) continue
-            val bitmap = photoNumberBitmap(number)
-            try {
-                style.addImage(id, bitmap)
-            } finally {
-                bitmap.recycle()
-            }
-        }
-        source.setGeoJson(photoGeoJson(markers))
-        (photoImages - numbers.keys).forEach(style::removeImage)
-        photoImages = numbers.keys
-    }
-}
-
-private fun photoNumberBitmap(number: String): Bitmap = Bitmap.createBitmap(48, 36, Bitmap.Config.ARGB_8888).apply {
-    density = DisplayMetrics.DENSITY_XHIGH
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        typeface = Typeface.DEFAULT_BOLD
-        textAlign = Paint.Align.CENTER
-        textSize = 23f
-        val measured = measureText(number)
-        if (measured > 44f) textSize *= 44f / measured
-    }
-    Canvas(this).drawText(number, width / 2f, (height - paint.ascent() - paint.descent()) / 2f, paint)
 }
 
 private data class ViewArea(val bounds: MapBounds, val camera: MapCamera)
