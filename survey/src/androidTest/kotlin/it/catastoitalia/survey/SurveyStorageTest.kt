@@ -4,7 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -106,11 +109,13 @@ class SurveyStorageTest {
         val parcel = sampleParcel()
         val historical = store.saveEntry(parcel, SurveyOrigin.MANUAL, title = "Scheda storica")
         val locked = SurveyFix(45.81, 8.91, 6.0, 500, "BORDER", 2.0)
+        val operator = SurveyFix(45.819, 8.919, 8.0, 750)
         val photoPosition = SurveyFix(45.82, 8.92, null, 800)
-        val pending = store.prepareNewCapture(parcel, SurveyOrigin.MANUAL, locked, inspectionId = null)
+        val pending = store.prepareNewCapture(parcel, SurveyOrigin.MANUAL, locked, inspectionId = null, operatorFix = operator)
         val current = reopen()
         val restored = requireNotNull(current.pendingCapture())
         assertEquals(locked, restored.selectionFix)
+        assertEquals(operator, restored.operatorFix)
         val original = current.fileForOriginal(restored)
         val stamped = current.fileForStamped(restored)
         writeImage(original, Color.BLUE)
@@ -120,6 +125,7 @@ class SurveyStorageTest {
         assertNotEquals(historical.id, photo.entryId)
         assertEquals(parcel, photo.parcel)
         assertEquals(locked, photo.selectionFix)
+        assertEquals(operator, photo.operatorFix)
         assertEquals(photoPosition, photo.shotFix)
         val entries = current.entries.value
         assertEquals(historical, entries.single { it.id == historical.id })
@@ -145,6 +151,130 @@ class SurveyStorageTest {
         assertEquals(category, persisted.getValue(second.id).category)
         assertNull(persisted.getValue(legacy.id).operator)
         assertEquals(category, persisted.getValue(legacy.id).category)
+    }
+
+    @Test
+    fun activeParcelSelectionIsAtomicAndKeepsRepeatedPublishedReferencesDistinct() = withArchive { store, _ ->
+        val site = store.saveInspection("Confine", "", 100, "")
+        val parcel = sampleParcel().copy(geometryGeoJson = polygon)
+        val duplicates = coroutineScope {
+            List(2) { async { store.attachOrReuseEntry(site.id, parcel, SurveyOrigin.MANUAL, null) } }.map { it.await() }
+        }
+        assertEquals(duplicates[0].id, duplicates[1].id)
+        val nextEdition = parcel.copy(sourceVersion = "edizione2", sourceFid = 15)
+        assertEquals(duplicates[0].id, store.attachOrReuseEntry(site.id, nextEdition, SurveyOrigin.MANUAL, null).id)
+        val currentFix = SurveyFix(45.804, 8.904, 5.0, 100)
+        val pending = store.prepareNewCapture(nextEdition, SurveyOrigin.GPS, currentFix, site.id, operatorFix = currentFix)
+        assertEquals(duplicates[0].id, pending.entryId)
+        assertEquals(parcel, pending.parcel)
+        assertEquals(SurveyOrigin.MANUAL, pending.origin)
+        assertNull(pending.selectionFix)
+        assertEquals(currentFix, pending.operatorFix)
+        store.cancelCapture(pending.id)
+        assertTrue(parcel.sameCadastralFeature(nextEdition))
+        val repeatedReference = parcel.copy(sourceFid = 2)
+        assertFalse(parcel.sameCadastralFeature(repeatedReference))
+        assertNotEquals(duplicates[0].id, store.attachOrReuseEntry(site.id, repeatedReference, SurveyOrigin.MANUAL, null).id)
+        assertNull(store.findInspectionParcel(site.id, nextEdition))
+        assertEquals(2, store.inspections.value.single().entries.size)
+    }
+
+    @Test
+    fun photographAuditAndScopedNotesSurviveBackupAndRestore() = withArchive { store, reopen ->
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val backup = context.cacheDir.resolve("survey-backup-test-${UUID.randomUUID()}")
+        try {
+            val site = store.saveInspection("Sopralluogo", "", 100, "Conclusioni", suggestedInterventions = "Controllare l’accesso")
+            val another = store.saveInspection("Altro sopralluogo", "", 200, "")
+            val first = store.attachOrReuseEntry(site.id, sampleParcel(), SurveyOrigin.MANUAL, null)
+            val target = store.attachOrReuseEntry(site.id, sampleParcel().copy(sourceFid = 2, parcel = "2"), SurveyOrigin.MANUAL, null)
+            val foreign = store.attachOrReuseEntry(another.id, sampleParcel().copy(sourceFid = 3, parcel = "3"), SurveyOrigin.MANUAL, null)
+            store.linkEntry(another.id, first.id)
+            store.updateInspectionParcelNotes(site.id, first.id, "Nota del primo sopralluogo")
+            store.updateInspectionParcelNotes(another.id, first.id, "Nota del secondo sopralluogo")
+            val firstPhoto = capture(store, first.parcel, first.id, site.id)
+            val secondPhoto = capture(store, target.parcel, target.id, site.id)
+            val original = store.fileForOriginal(firstPhoto).readBytes().toList()
+            val stamped = store.fileForStamped(firstPhoto).readBytes().toList()
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { store.reassociatePhoto(firstPhoto.id, site.id, foreign.id) }
+            }
+            store.reassociatePhoto(firstPhoto.id, site.id, target.id)
+            store.reassociatePhoto(firstPhoto.id, site.id, target.id)
+            store.updatePhotoDescription(firstPhoto.id, "Descrizione foto")
+            store.reorderPhotos(site.id, target.id, listOf(firstPhoto.id, secondPhoto.id))
+            val current = reopen()
+            val inspection = current.inspections.value.first { it.id == site.id }
+            assertEquals("Controllare l’accesso", inspection.suggestedInterventions)
+            assertEquals("Nota del primo sopralluogo", inspection.entries.first { it.id == first.id }.inspectionNotes)
+            assertEquals("Nota del secondo sopralluogo", current.inspections.value.first { it.id == another.id }
+                .entries.first { it.id == first.id }.inspectionNotes)
+            val targetPhotos = inspection.entries.single { it.id == target.id }.photos
+            assertEquals(listOf(firstPhoto.id, secondPhoto.id), targetPhotos.map { it.id })
+            val corrected = targetPhotos.first()
+            assertEquals(first.parcel, corrected.parcel)
+            assertEquals(target.parcel, corrected.currentParcel)
+            assertEquals(listOf(first.parcel to target.parcel), corrected.associationCorrections.map { it.previousParcel to it.newParcel })
+            assertEquals("Descrizione foto", corrected.description)
+            assertEquals(original, current.fileForOriginal(corrected).readBytes().toList())
+            assertEquals(stamped, current.fileForStamped(corrected).readBytes().toList())
+            current.exportBackupArchive(backup)
+            current.deleteInspection(site.id)
+            current.deleteInspection(another.id)
+            listOf(first, target, foreign).forEach { current.deleteEntry(it.id) }
+            current.restoreBackupArchive(backup)
+            val restored = current.inspections.value.first { it.id == site.id }
+            assertEquals(inspection, restored)
+            assertEquals(stamped, current.fileForStamped(restored.photos.first { it.id == corrected.id }).readBytes().toList())
+        } finally {
+            backup.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unassignedOrderIncludesPhotosOfUnlinkedParcels() = withArchive { store, _ ->
+        val site = store.saveInspection("Confine", "", 100, "")
+        val entry = store.attachOrReuseEntry(site.id, sampleParcel(), SurveyOrigin.MANUAL, null)
+        val fromParcel = capture(store, entry.parcel, entry.id, site.id)
+        val direct = capture(store, null, null, site.id)
+        store.unlinkEntry(site.id, entry.id)
+
+        store.reorderPhotos(site.id, null, listOf(direct.id, fromParcel.id))
+        val archived = store.inspections.value.single()
+        assertTrue(archived.entries.isEmpty())
+        assertEquals(listOf(direct.id, fromParcel.id), archived.photos.map { it.id })
+        assertEquals(entry.parcel, archived.photos.last().parcel)
+    }
+
+    @Test
+    fun previousBackupSchemaDefaultsNewFieldsWithoutInventingHistoricalPositions() = withArchive { store, _ ->
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val backup = context.cacheDir.resolve("survey-legacy-test-${UUID.randomUUID()}")
+        try {
+            val site = store.saveInspection("Archivio precedente", "", 100, "Note precedenti")
+            val entry = store.attachOrReuseEntry(site.id, sampleParcel(), SurveyOrigin.MANUAL, null)
+            val photo = capture(store, entry.parcel, entry.id, site.id)
+            store.exportBackupArchive(backup)
+            val index = backup.resolve("records.json")
+            val legacy = JSONObject(index.readText()).put("version", 1)
+            legacy.getJSONArray("inspections").getJSONObject(0).remove("suggested_interventions")
+            legacy.getJSONArray("inspection_entries").getJSONObject(0).remove("notes")
+            legacy.getJSONArray("photos").getJSONObject(0).let { old ->
+                listOf("operator_fix", "association_corrections", "sort_order", "description").forEach(old::remove)
+            }
+            index.writeText(legacy.toString())
+            store.deleteInspection(site.id)
+            store.deleteEntry(entry.id)
+            store.restoreBackupArchive(backup)
+            val old = store.inspections.value.single()
+            assertEquals("Note precedenti", old.notes)
+            assertEquals("", old.suggestedInterventions)
+            assertEquals("", old.entries.single().inspectionNotes)
+            assertEquals(photo, old.photos.single())
+            assertNull(old.photos.single().operatorFix)
+        } finally {
+            backup.deleteRecursively()
+        }
     }
 
     private fun withArchive(test: suspend (SurveyStore, suspend () -> SurveyStore) -> Unit) = runBlocking {
@@ -181,6 +311,8 @@ class SurveyStorageTest {
             picture.recycle()
         }
     }
+
+    private val polygon = """{"type":"Polygon","coordinates":[[[8.9,45.8],[8.91,45.8],[8.91,45.81],[8.9,45.8]]]}"""
 
     private fun sampleParcel() = SurveyParcel(
         cadastralCode = "A898", municipality = "Bizzarone", provinceCode = "CO", section = "", sheet = 4,

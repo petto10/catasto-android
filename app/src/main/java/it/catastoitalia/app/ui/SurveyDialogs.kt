@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import it.catastoitalia.app.freshAt
 import it.catastoitalia.app.readingFor
 import it.catastoitalia.app.requiresAcknowledgement
+import it.catastoitalia.report.ReportPhotoLayout
 import it.catastoitalia.survey.InspectionCategory
 import it.catastoitalia.survey.defaultInspectionCategories
 import it.catastoitalia.survey.generalInspectionCategory
@@ -66,6 +67,7 @@ internal fun InspectionEditor(
     var description by rememberSaveable { mutableStateOf(initial.description) }
     var day by rememberSaveable { mutableStateOf(initial.date.toEpochDay()) }
     var notes by rememberSaveable { mutableStateOf(initial.notes) }
+    var interventions by rememberSaveable { mutableStateOf(initial.suggestedInterventions) }
     val initialCategory = initial.category ?: generalInspectionCategory.takeUnless { editing }
     var categoryId by rememberSaveable { mutableStateOf(initialCategory?.id) }
     var categoryName by rememberSaveable { mutableStateOf(initialCategory?.name) }
@@ -86,14 +88,15 @@ internal fun InspectionEditor(
                     categoryName = it?.name
                 }
                 DateButton(date, "Data del sopralluogo") { pickingDate = true }
-                EditorField(notes, { notes = it }, "Annotazioni", lines = 3)
+                EditorField(notes, { notes = it }, "Conclusioni e annotazioni", lines = 3)
+                EditorField(interventions, { interventions = it }, "Interventi suggeriti", lines = 3)
             }
         },
         confirmButton = {
             TextButton(
                 enabled = title.isNotBlank(),
                 modifier = Modifier.testTag("inspection-save"),
-                onClick = { onSave(InspectionDraft(title.trim(), description.trim(), date, notes.trim(), category)) },
+                onClick = { onSave(InspectionDraft(title.trim(), description.trim(), date, notes.trim(), category, interventions.trim())) },
             ) { Text("Salva") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Annulla") } },
@@ -207,7 +210,7 @@ internal fun CaptureReferenceDialog(
     var newTitle by rememberSaveable(prompt.token) { mutableStateOf("") }
     val choice = prompt.references.firstOrNull { it.id == referenceId }
     val isPhoto = prompt.purpose == SurveySavePurpose.PHOTO
-    val live = choice?.usesLiveGps == true
+    val live = choice != null && (choice.usesLiveGps || isPhoto)
     val observed = location.surveyObservation.takeIf { live }
     val now by produceState(SystemClock.elapsedRealtime(), observed?.elapsedMillis) {
         value = SystemClock.elapsedRealtime()
@@ -235,10 +238,10 @@ internal fun CaptureReferenceDialog(
         }) },
         text = {
             DialogColumn {
-                if (isPhoto) Text("Il riferimento catastale e la posizione del rilievo vengono bloccati prima della foto.")
+                if (isPhoto) Text("Prima di aprire la fotocamera l’app blocca il mappale e la posizione GPS dell’operatore, se disponibile.")
                 if (choice == null && prompt.references.any { it.requiresManualConfirmation }) {
                     Text(
-                        "Il GPS non identifica un solo mappale con sufficiente affidabilità. Verifica e scegli il riferimento manualmente.",
+                        "Verifica e scegli manualmente il riferimento catastale da bloccare.",
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -270,42 +273,49 @@ internal fun CaptureReferenceDialog(
                         )
                     }
                 }
+                if (choice != null && !choice.usesLiveGps) {
+                    val historical = choice.reference.fix
+                    Text("Posizione del rilievo originario", style = MaterialTheme.typography.titleSmall)
+                    if (historical == null) {
+                        Text("Il rilievo archiviato è privo di coordinate GPS.", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        SurveyGpsCoordinates(historical)
+                        Text(timeLabel(historical.observedAtMillis), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
                 if (choice != null && live) {
                     SurveyGpsPreview(
                         observation = fresh,
                         cadastralId = choice.reference.parcel.id,
                         ageMillis = fresh?.let { now - it.elapsedMillis },
                         location = location,
+                        preCapture = isPhoto,
+                        expired = fresh == null && (observed != null || location.signal == GpsSignal.NO_RECENT_FIX),
                         onSample = onSample,
                         onFinish = onFinish,
                         onMonitor = onMonitor,
                     )
                     if (fresh != null) {
                         ToggleRow(
-                            label = "Salva senza GPS",
+                            label = if (isPhoto) "Non usare questa posizione GPS" else "Salva senza GPS",
                             checked = discardFix,
                             onCheckedChange = { discardFix = it },
                             modifier = Modifier.testTag("survey-without-gps"),
                         )
                     }
-                } else if (choice != null) {
-                    val historical = choice.reference.fix
-                    if (historical == null) {
-                        Text("Il riferimento archiviato è privo di posizione GPS.", color = MaterialTheme.colorScheme.error)
-                    } else {
-                        Text("Posizione GPS del rilievo archiviato", style = MaterialTheme.typography.titleSmall)
-                        SurveyGpsCoordinates(historical)
-                        Text(timeLabel(historical.observedAtMillis), style = MaterialTheme.typography.bodySmall)
-                    }
                 }
                 if (choice != null && requiresConfirmation) {
                     ToggleRow(
-                        label = if (withoutGps || !live && choice.reference.fix == null) "Confermo senza GPS"
+                        label = if (withoutGps) "Confermo senza GPS"
                         else "Confermo manualmente questo mappale",
                         checked = acknowledged,
                         onCheckedChange = { acknowledged = it },
-                        supporting = if (withoutGps || !live && choice.reference.fix == null) "Il rilievo resterà privo di coordinate GPS."
-                        else "La rilevazione GPS resta incerta.",
+                        supporting = when {
+                            withoutGps && isPhoto -> "La posizione GPS dell’operatore prima dello scatto resterà assente."
+                            withoutGps -> "Il mappale verrà salvato senza coordinate GPS del rilievo."
+                            gpsUncertainty -> "La rilevazione GPS resta incerta rispetto al mappale scelto."
+                            else -> "Conferma il riferimento catastale selezionato."
+                        },
                         modifier = Modifier.testTag("capture-acknowledge"),
                     )
                 }
@@ -369,19 +379,38 @@ private fun SurveyGpsPreview(
     cadastralId: String,
     ageMillis: Long?,
     location: LocationStatus,
+    preCapture: Boolean,
+    expired: Boolean,
     onSample: (GnssDuration) -> Unit,
     onFinish: () -> Unit,
     onMonitor: () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().testTag("survey-gps-reading"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Posizione GPS dell’operatore", style = MaterialTheme.typography.titleSmall)
+        Text(if (preCapture) "Posizione GPS dell’operatore prima dello scatto" else "Posizione GPS dell’operatore",
+            style = MaterialTheme.typography.titleSmall)
         if (observation == null) {
-            Text(location.message ?: location.signal?.description() ?: "Nessuna rilevazione GPS recente.",
-                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+            val warning = if (expired) "La rilevazione GPS è scaduta. Avvia una nuova acquisizione."
+            else location.message ?: location.signal?.description() ?: "Nessuna rilevazione GPS recente."
+            Text(warning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
         } else {
-            SurveyGpsCoordinates(observation.readingFor(cadastralId))
+            val reading = observation.readingFor(cadastralId)
+            SurveyGpsCoordinates(reading)
+            Text("Fonte · provider satellitare Android", style = MaterialTheme.typography.bodySmall)
             Text("Età della rilevazione ${ageMillis?.div(1_000) ?: 0} s", style = MaterialTheme.typography.bodySmall)
             Text(observation.quality.description(), style = MaterialTheme.typography.bodySmall)
+            reading.boundaryDistanceMetres?.let {
+                Text("Distanza stimata dal confine ${metric(it)} m", style = MaterialTheme.typography.bodySmall)
+            }
+            Text(
+                when (reading.certainty) {
+                    PositionCertainty.RELIABLE -> "Compatibile con il mappale scelto"
+                    PositionCertainty.BORDER -> "Lettura vicina a un confine catastale"
+                    PositionCertainty.CAUTION_GENERIC -> "Compatibilità catastale da verificare"
+                    PositionCertainty.AMBIGUOUS -> "Compatibilità con il mappale incerta"
+                    null -> "Compatibilità con il mappale non valutata"
+                },
+                style = MaterialTheme.typography.bodySmall,
+            )
             if (observation.requiresAcknowledgement(cadastralId)) {
                 Text("La posizione GPS può essere imprecisa o incompatibile con il mappale scelto.",
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
@@ -414,6 +443,9 @@ internal fun PendingCaptureBanner(state: SurveyState, actions: SurveyActions) {
                     style = MaterialTheme.typography.titleSmall,
                 )
             }
+            state.lockedOperatorFix?.let {
+                Text("GPS operatore bloccato prima dello scatto", style = MaterialTheme.typography.bodySmall)
+            }
             if (!state.captureInProgress) {
                 Row {
                     if (state.canFinalizeInterruptedCapture) {
@@ -445,6 +477,7 @@ internal fun ReportOptionsDialog(
     var useDefaultLogo by rememberSaveable { mutableStateOf(true) }
     var customLogoUri by rememberSaveable { mutableStateOf<String?>(null) }
     var format by rememberSaveable { mutableStateOf(ReportFormat.PDF) }
+    var photoLayout by rememberSaveable { mutableStateOf(ReportPhotoLayout.ONE_PER_ROW) }
     val pickLogo = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             customLogoUri = uri.toString()
@@ -454,7 +487,7 @@ internal fun ReportOptionsDialog(
     val logo = customLogoUri?.let { ReportLogo.Custom(it) } ?: if (useDefaultLogo) ReportLogo.Default else ReportLogo.Omit
     val date = LocalDate.ofEpochDay(day)
     val generate: (Boolean) -> Unit = { share ->
-        actions.onCreateReport(target, draft.options(date, identifier, share, logo).copy(format = format))
+        actions.onCreateReport(target, draft.options(date, identifier, share, logo).copy(format = format, photoLayout = photoLayout))
         onDismiss()
     }
 
@@ -497,6 +530,28 @@ internal fun ReportOptionsDialog(
                 }
                 HorizontalDivider()
                 ReportSectionToggles(draft, { draft = it })
+                if (ReportSection.PHOTOS in draft.sections) {
+                    Text("Impaginazione fotografie", style = MaterialTheme.typography.titleSmall)
+                    Column(Modifier.selectableGroup()) {
+                        ReportPhotoLayout.entries.forEach { layout ->
+                            val label = when (layout) {
+                                ReportPhotoLayout.ONE_PER_ROW -> "Una foto per riga"
+                                ReportPhotoLayout.TWO_PER_ROW -> "Due foto per riga"
+                                ReportPhotoLayout.FULL_PAGE -> "Una foto per pagina"
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .testTag("report-photo-layout-${layout.name.lowercase()}")
+                                    .selectable(photoLayout == layout, role = Role.RadioButton, onClick = { photoLayout = layout }),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                RadioButton(selected = photoLayout == layout, onClick = null)
+                                Text(label)
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {

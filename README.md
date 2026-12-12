@@ -17,13 +17,15 @@ Le condizioni d’uso, l’informativa privacy e le avvertenze sono consultabili
 
 Da una scheda catastale puoi salvare il mappale nell’archivio oppure aggiungerlo a un sopralluogo. Prima di salvare, controlla il punto dell’operatore, l’età e la qualità della lettura GPS. Puoi avviare una nuova acquisizione o confermare il salvataggio manuale senza GPS. L’archivio conserva una copia locale delle geometrie e della versione cartografica associata, così resta consultabile dopo la rimozione delle mappe.
 
-**Salva mappale con foto** mostra il riferimento prima di aprire la fotocamera e chiede conferma esplicita se il GPS mostra incertezza. Il riferimento del rilievo rimane bloccato durante lo scatto. La scheda fotografica permette di condividere separatamente l’originale e la copia con i dati impressi.
+Avvia un sopralluogo per tenere a vista il tempo e il mappale confermato. Se la posizione è sufficientemente stabile, l’app può proporti un nuovo mappale da confermare. Puoi mettere in pausa il sopralluogo e riprenderlo in seguito.
 
-PDF A4 e Word DOCX si generano senza Internet da un mappale o da un sopralluogo. Configura i valori predefiniti in **Impostazioni → Report PDF e Word** e personalizza ogni esportazione. Il profilo operatore è facoltativo. I sopralluoghi possono conservare una copia del profilo e una categoria e si possono esportare come ZIP scegliendo i materiali da condividere.
+**Salva mappale con foto** mostra il riferimento prima di aprire la fotocamera e chiede conferma esplicita se il GPS mostra incertezza. La scheda distingue il mappale bloccato, la posizione dell’operatore rilevata dall’app e l’eventuale posizione presente nei metadati dello scatto. Le foto restano collegate al rilievo originario e possono essere descritte, riordinate e condivise come originali o copie con i dati impressi. Le rettifiche di mappale sono conservate nella scheda della foto.
+
+PDF A4 e Word DOCX si generano senza Internet da un mappale o da un sopralluogo. Puoi includere l’inquadramento cartografico, gli estratti per mappale e le foto numerate, con una o due foto per riga oppure una foto per pagina. Configura i valori predefiniti in **Impostazioni → Report PDF e Word** e personalizza ogni esportazione. Il profilo operatore è facoltativo. I sopralluoghi possono conservare una copia del profilo e una categoria e si possono esportare come ZIP scegliendo i materiali da condividere.
 
 ## GNSS, aggiornamenti e backup
 
-Nella rilevazione scegli tra 20, 60 e 120 secondi. **Stato GNSS** mostra satelliti visibili o usati, costellazioni e frequenze quando Android le espone. Il controllo degli aggiornamenti dell’app è separato dagli aggiornamenti cartografici. I backup possono contenere dati personali e si salvano in una destinazione scelta dall’utente. [Aggiornamenti](docs/aggiornamenti-app.md) · [Formato del backup](docs/formato-backup.md) · [Changelog](CHANGELOG.md) · [Verifiche della beta](docs/verifica-v0.3.md) · [Firma e pubblicazione](docs/firma-release.md)
+Nella rilevazione scegli tra 20, 60 e 120 secondi. **Stato GNSS** mostra satelliti visibili o usati, costellazioni e frequenze quando Android le espone. Il controllo degli aggiornamenti dell’app è separato dagli aggiornamenti cartografici. I backup possono contenere dati personali e si salvano in una destinazione scelta dall’utente. [Aggiornamenti](docs/aggiornamenti-app.md) · [Formato del backup](docs/formato-backup.md) · [Changelog](CHANGELOG.md) · [Verifiche della 0.5](docs/verifica-v0.5.md) · [Firma e pubblicazione](docs/firma-release.md)
 
 ## Compilazione
 
@@ -55,4 +57,4 @@ L’APK debug si trova in `app/build/outputs/apk/debug/app-debug.apk`. La CI pub
 - Base stradale OpenFreeMap © OpenMapTiles, dati © OpenStreetMap contributors. I download locali si applicano ai tasselli disponibili per l’area scelta, entro i limiti del servizio. [Condizioni OpenFreeMap](https://openfreemap.org/tos/), [licenza OpenStreetMap](https://www.openstreetmap.org/copyright)
 - Ortofoto online del volo 2024 per la Lombardia e le altre aree rilevate, MASAF / AGEA, CC BY 4.0. [Copertura, licenza e servizio](docs/base-satellitare.md)
 
-Il [contratto dati](docs/contratto-dati.md) e le [note su riservatezza e limiti](docs/privacy-e-limiti.md) documentano cartografia e posizione. Le [verifiche della 0.2.2](docs/verifica-v0.2.2.md) e il [resoconto della base 0.1](docs/verifica-alpha.md) conservano le prove precedenti.
+Il contratto dati e le note sulla riservatezza documentano cartografia e posizione. Sono disponibili anche le prove delle versioni precedenti. [Contratto dati](docs/contratto-dati.md) · [Riservatezza e limiti](docs/privacy-e-limiti.md) · [Verifiche della 0.3](docs/verifica-v0.3.md) · [Verifiche della 0.2.2](docs/verifica-v0.2.2.md) · [Verifiche della 0.1](docs/verifica-alpha.md)

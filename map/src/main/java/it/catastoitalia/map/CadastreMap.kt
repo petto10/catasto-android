@@ -3,6 +3,7 @@ package it.catastoitalia.map
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.RectF
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -66,12 +67,15 @@ fun CadastreMap(
     onMapError: (String) -> Unit = {},
     visible: Boolean = true,
     orthoOpacity: Float = 1f,
+    photos: List<MapPhoto> = emptyList(),
+    onPhotosTap: (List<String>) -> Unit = {},
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val latestTap by rememberUpdatedState(onTap)
     val latestIdle by rememberUpdatedState(onCameraIdle)
     val latestError by rememberUpdatedState(onMapError)
+    val latestPhotosTap by rememberUpdatedState(onPhotosTap)
     val useNetwork = onlineMaps && baseMap != BaseMap.CADASTRAL
     val connected = rememberInternetConnection(context, visible && useNetwork)
     val remoteBase = useNetwork && connected
@@ -89,6 +93,7 @@ fun CadastreMap(
         closeMeasurement = closeMeasurement,
         camera = camera,
         orthoOpacity = orthoOpacity.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 1f,
+        photos = photos,
     )
     key(owner) {
         AndroidView(
@@ -99,6 +104,7 @@ fun CadastreMap(
                     initial = cameraMemory,
                     saveCamera = { cameraMemory = it },
                     onTap = { latestTap(it) },
+                    onPhotosTap = { latestPhotosTap(it) },
                     onCameraIdle = { latestIdle(it) },
                     onMapError = { latestError(it) },
                 )
@@ -121,6 +127,7 @@ private data class MapContent(
     val closeMeasurement: Boolean,
     val camera: MapCamera?,
     val orthoOpacity: Float,
+    val photos: List<MapPhoto>,
 )
 
 private data class CameraMemory(val visible: MapCamera, val lastCommand: MapCamera?)
@@ -149,6 +156,7 @@ private class HostedMapView(
     initial: CameraMemory,
     private val saveCamera: (CameraMemory) -> Unit,
     private val onTap: (MapPoint) -> Unit,
+    private val onPhotosTap: (List<String>) -> Unit,
     private val onCameraIdle: (MapCamera) -> Unit,
     private val onMapError: (String) -> Unit,
 ) : MapView(context, mapOptions(context, initial.visible)), DefaultLifecycleObserver {
@@ -174,8 +182,21 @@ private class HostedMapView(
     private var lastViewport: ViewArea? = null
     private var nearby: List<MapPackage> = emptyList()
     private val tapListener = MapLibreMap.OnMapClickListener { coordinate ->
-        if (resumed && !released) onTap(coordinate.point())
+        if (resumed && !released) {
+            val photos = photoIdsAt(coordinate)
+            if (photos.isNotEmpty()) onPhotosTap(photos) else onTap(coordinate.point())
+        }
         true
+    }
+
+    private fun photoIdsAt(coordinate: LatLng): List<String> {
+        val map = nativeMap ?: return emptyList()
+        if (loadingStyle || rendered == null || desired?.photos.isNullOrEmpty()) return emptyList()
+        val point = map.projection.toScreenLocation(coordinate)
+        val radius = 16f * resources.displayMetrics.density
+        val hit = RectF(point.x - radius, point.y - radius, point.x + radius, point.y + radius)
+        return map.queryRenderedFeatures(hit, PHOTO_POINTS_LAYER)
+            .flatMap { it.getStringProperty("photos").orEmpty().split(',') }.filter(String::isNotEmpty).distinct()
     }
     private val idleListener = MapLibreMap.OnCameraIdleListener { recordViewport(notify = true) }
     private val errorListener = OnDidFailLoadingMapListener {
@@ -368,6 +389,7 @@ private class LiveStyle(val style: Style, configuration: MapStyle) {
             style.getSourceAs<GeoJsonSource>(SELECTION_SOURCE)?.setGeoJson(geometry)
         }
         if (old?.gps != content.gps) style.getSourceAs<GeoJsonSource>(GPS_SOURCE)?.setGeoJson(content.gps.geoJson())
+        if (old?.photos != content.photos) style.getSourceAs<GeoJsonSource>(PHOTO_SOURCE)?.setGeoJson(photoGeoJson(content.photos))
         if (old?.measurement != content.measurement || old.closeMeasurement != content.closeMeasurement) {
             style.getSourceAs<GeoJsonSource>(MEASUREMENT_SOURCE)
                 ?.setGeoJson(measurementGeoJson(content.measurement, content.closeMeasurement))

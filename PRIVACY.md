@@ -6,11 +6,12 @@ Questa informativa riguarda l’app Android distribuita dal progetto Catasto Ita
 
 ## Dati trattati sul dispositivo
 
-- L’archivio privato conserva mappali, geometrie, sopralluoghi, annotazioni, fotografie e riferimenti catastali salvati. L’app può conservare la posizione dell’operatore e quella dello scatto, quando disponibile nei metadati della fotografia. L’originale può quindi contenere più informazioni del PDF o della copia che scegli di condividere.
+- L’archivio privato conserva mappali, geometrie, sopralluoghi, annotazioni, fotografie e riferimenti catastali salvati. Una fotografia può conservare il riferimento catastale bloccato, le eventuali rettifiche, le rilevazioni disponibili dell’operatore e la posizione eventualmente registrata dalla fotocamera nei metadati dello scatto. La fotografia originale può contenere più informazioni del PDF o della copia che scegli di condividere.
 - Le letture di posizione vengono elaborate sul dispositivo per mostrare il punto, stimare la precisione e verificare la compatibilità con il contesto catastale. L’app richiede il permesso Android per le nuove letture. Puoi revocarlo nelle impostazioni di Android.
+- Il sopralluogo attivo conserva localmente il tempo trascorso e il mappale confermato. Le letture vengono elaborate sul dispositivo per proporre un cambio di mappale durante il sopralluogo.
 - Lo stato GNSS mostra sul dispositivo i dati satellitari che Android espone, quali satelliti visibili o usati, costellazioni e frequenze. L’acquisizione e l’affinamento della posizione possono funzionare offline. Le letture conservate in un rilievo seguono le regole dell’archivio e delle sue esportazioni.
 - Il profilo operatore facoltativo può contenere nome, qualifica, ufficio, ente, recapito professionale e identificativi dichiarati. Un nuovo sopralluogo può conservarne una copia per le relazioni e le esportazioni successive. La modifica del profilo si applica ai nuovi sopralluoghi.
-- Restano sul dispositivo le preferenze, il logo predefinito, i dati di intestazione, la data e la versione di accettazione delle condizioni e le dichiarazioni conservate per gli elementi personalizzati. Le dichiarazioni dei singoli PDF sono richieste durante la generazione.
+- Restano sul dispositivo le preferenze, il logo predefinito, i dati di intestazione, la data e la versione di accettazione delle condizioni e le dichiarazioni conservate per gli elementi personalizzati. Le dichiarazioni per i singoli documenti PDF e Word sono richieste durante la generazione.
 - Le mappe scaricate, la cache cartografica e le copie temporanee delle esportazioni possono occupare spazio locale. L’app configura il backup Android come disabilitato.
 
 L’app non richiede un account e non integra telemetria, pubblicità, monitoraggio o invio remoto delle accettazioni. Le connessioni necessarie per dati e mappe sono descritte di seguito.

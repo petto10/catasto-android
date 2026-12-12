@@ -2,7 +2,8 @@
 set -euo pipefail
 
 artifacts="${1:?Indicare la directory degli APK di prova}"
-baseline_commit=8661fad209a42290c96049375f31ca84b056ad8a
+baseline_tag=v0.3.0-beta.1
+baseline_commit=a4ce559151885d56931369f4af090329dbd96c66
 umask 077
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/catasto-upgrade.XXXXXX")
 baseline="$work/baseline"
@@ -12,13 +13,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if ! git cat-file -e "$baseline_commit^{commit}" 2>/dev/null; then
-    git fetch --no-tags --depth=1 origin "$baseline_commit"
+if ! git rev-parse --verify --quiet "refs/tags/$baseline_tag^{commit}" >/dev/null; then
+    git fetch --depth=1 origin "refs/tags/$baseline_tag:refs/tags/$baseline_tag"
 fi
+[[ "$(git rev-parse "refs/tags/$baseline_tag^{commit}")" == "$baseline_commit" ]]
 git worktree add --quiet --detach "$baseline" "$baseline_commit"
 # Compile the fixture against the published application, without changing its source.
-install -m 600 .github/scripts/fixtures/PublishedAlphaPreparationTest.kt \
-    "$baseline/app/src/androidTest/java/it/catastoitalia/app/release/PublishedAlphaPreparationTest.kt"
+install -m 600 .github/scripts/fixtures/PublishedBetaPreparationTest.kt \
+    "$baseline/app/src/androidTest/java/it/catastoitalia/app/release/PublishedBetaPreparationTest.kt"
 ./gradlew --no-daemon -p "$baseline" :app:assembleRelease :app:assembleDebugAndroidTest
 ./gradlew --no-daemon :app:assembleRelease :app:assembleDebugAndroidTest
 
@@ -38,3 +40,21 @@ bash .github/scripts/sign-apk.sh "$baseline/app/build/outputs/apk/release/app-re
 bash .github/scripts/sign-apk.sh "$baseline/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk" "$artifacts/baseline-instrumentation.apk"
 bash .github/scripts/sign-apk.sh app/build/outputs/apk/release/app-release-unsigned.apk "$artifacts/candidate.apk"
 bash .github/scripts/sign-apk.sh app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$artifacts/candidate-instrumentation.apk"
+
+# Exercise the old updater with the installed candidate’s real metadata and production notes format.
+aapt="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK assente}}/build-tools/36.0.0/aapt"
+package=$("$aapt" dump badging "$artifacts/candidate.apk" | awk '/^package: /')
+version_code=$(sed -n "s/.* versionCode='\([0-9][0-9]*\)'.*/\1/p" <<< "$package")
+version_name=$(sed -n "s/.* versionName='\([^']*\)'.*/\1/p" <<< "$package")
+[[ "$package" == "package: name='it.catastoitalia.app' "* ]]
+[[ "$version_name" =~ ^[[:digit:]]+\.[[:digit:]]+\.[[:digit:]]+(-((alpha|beta)[.]?[[:digit:]]+))?$ ]]
+tag="v$version_name"
+bash .github/scripts/release-notes.sh "$tag" "$version_code" "$work/notes.md"
+prerelease=false
+if [[ "$tag" == *-* ]]; then prerelease=true; fi
+jq -n --arg tag "$tag" --argjson pre "$prerelease" --rawfile notes "$work/notes.md" \
+    --argjson bytes "$(stat -c '%s' "$artifacts/candidate.apk")" \
+    --arg sha256 "sha256:$(sha256sum "$artifacts/candidate.apk" | cut -d ' ' -f1)" \
+    '{tag_name:$tag,draft:false,prerelease:$pre,body:$notes,assets:[
+      {name:("Catasto-Italia-"+$tag+".apk"),state:"uploaded",size:$bytes,digest:$sha256},
+      {name:"SHA256SUMS.txt",state:"uploaded"}]}' > "$artifacts/candidate-release.json"

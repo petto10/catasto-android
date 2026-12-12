@@ -6,34 +6,42 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.util.Base64
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.WorkInfo
+import it.catastoitalia.app.CustomCategoryStore
+import it.catastoitalia.app.OperatorProfileStore
+import it.catastoitalia.app.ReportDefaultsStore
 import it.catastoitalia.app.SurveyCoordinator
 import it.catastoitalia.app.SurveyEvent
-import it.catastoitalia.app.geoJson
-import it.catastoitalia.app.ReportDefaultsStore
 import it.catastoitalia.app.TermsAcceptanceStore
+import it.catastoitalia.app.geoJson
 import it.catastoitalia.app.rightsIdentity
 import it.catastoitalia.app.ui.ReportDefaults
+import it.catastoitalia.app.ui.ReportFormat
 import it.catastoitalia.app.ui.ReportSection
 import it.catastoitalia.app.ui.ReportTarget
+import it.catastoitalia.app.updates.UpdateRelease
+import it.catastoitalia.app.updates.chooseRelease
+import it.catastoitalia.app.updates.installedVersion
 import it.catastoitalia.cadastre.CadastreDatabase
 import it.catastoitalia.cadastre.Parcel
 import it.catastoitalia.cadastre.ParcelQuery
 import it.catastoitalia.packages.DownloadTarget
 import it.catastoitalia.packages.MunicipalityId
 import it.catastoitalia.packages.OfflinePackages
+import it.catastoitalia.survey.OperatorProfile
 import it.catastoitalia.survey.SurveyFix
 import it.catastoitalia.survey.SurveyOrigin
 import it.catastoitalia.survey.SurveyParcel
 import it.catastoitalia.survey.SurveyStore
 import java.io.File
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,7 +61,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class PublishedAlphaPreparationTest {
+class PublishedBetaPreparationTest {
     private val defaults = ReportDefaults(
         title = "Relazione verificata",
         header = "Servizio catastale",
@@ -65,17 +73,19 @@ class PublishedAlphaPreparationTest {
     private val bizzarone = MunicipalityId("lombardia", "CO", "A898")
     private val gpsTarget = DownloadTarget("lombardia", gpsCatalog = true)
     private val parcelReference = "A898_000400.1"
+    private val operator = OperatorProfile(fullName = "Rilevatore di archivio", qualification = "Geometra", organization = "Comune di Bizzarone")
+    private val categoryName = "Verifica mappali di archivio"
 
     @Test
-    fun preparesExistingDataWithThePublishedAlphaCode() = runBlocking(Dispatchers.IO) {
-        val phase = InstrumentationRegistry.getArguments().getString("upgradePhase")
-        assumeTrue(phase == "prepare")
+    fun preparesExistingDataAndRecognizesTheCandidateWithThePublishedBetaCode() = runBlocking(Dispatchers.IO) {
+        val arguments = InstrumentationRegistry.getArguments()
+        assumeTrue(arguments.getString("upgradePhase") == "prepare")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val offline = OfflinePackages(context)
         val marker = context.filesDir.resolve("upgrade-check.json")
         val preferences = context.getSharedPreferences("catasto", Context.MODE_PRIVATE)
 
-        assertEquals(4L, versionCode(context))
+        verifyCandidateRelease(context, requireNotNull(arguments.getString("candidateRelease")))
         val manifest = offline.refreshManifest()
         val region = manifest.regions.single { it.key == "lombardia" }
         val published = region.areas.single { it.code == "CO" }.municipalities.single { it.id == bizzarone }
@@ -93,7 +103,11 @@ class PublishedAlphaPreparationTest {
             .putBoolean("vibrazione", true).putFloat("opacita", 0.65f).putFloat("opacita_ortofoto", 0.55f)
             .putString("preferiti", JSONArray().put(favorite).toString()).commit())
         val terms = TermsAcceptanceStore(context).accept()
-        assertEquals("1.0", terms.version)
+        assertEquals("2.0", terms.version)
+        OperatorProfileStore(context).save(operator, declared = true)
+        CustomCategoryStore(context).save(null, categoryName)
+        val updatePreferences = context.getSharedPreferences("app-updates", Context.MODE_PRIVATE)
+        assertTrue(updatePreferences.edit().putBoolean("automatic", false).putBoolean("wifi_only", false).commit())
         marker.writeText(
             JSONObject().put("version", municipality.version).put("gpsVersion", gps.version)
                 .put("gpkgSha256", municipality.gpkg.sha256()).put("pmtilesSha256", municipality.pmtiles.sha256())
@@ -103,9 +117,28 @@ class PublishedAlphaPreparationTest {
         )
     }
 
+    private fun verifyCandidateRelease(context: Context, encoded: String) {
+        val installed = context.installedVersion()
+        assertEquals("0.3.0-beta.1", installed.name)
+        assertEquals(5L, installed.code)
+        val json = JSONObject(Base64.decode(encoded, Base64.NO_WRAP).toString(Charsets.UTF_8))
+        assertTrue(json.getBoolean("prerelease"))
+        val release = requireNotNull(UpdateRelease.fromGitHub(json))
+        assertEquals("v0.5.0-beta.1", release.tag)
+        assertEquals(6L, release.code)
+        assertEquals("Catasto-Italia-v0.5.0-beta.1.apk", release.apkName)
+        val apk = json.getJSONArray("assets").getJSONObject(0)
+        assertEquals(apk.getLong("size"), release.apkBytes)
+        assertEquals(apk.getString("digest").removePrefix("sha256:"), release.assetDigest)
+        assertTrue(release.notes.isNotBlank() && "catasto-version-code" !in release.notes)
+        assertEquals(release, chooseRelease(installed, listOf(release)))
+    }
+
     private suspend fun prepareSurvey(context: Context, parcel: Parcel): JSONObject {
         val store = SurveyStore(context)
-        val survey = store.saveInspection("Sopralluogo di prova", "Archivio 0.2", System.currentTimeMillis(), "Nota del sopralluogo")
+        val category = CustomCategoryStore(context).categories().single { it.name == categoryName }
+        val survey = store.saveInspection("Sopralluogo di prova", "Archivio 0.3", System.currentTimeMillis(), "Nota del sopralluogo",
+            category, OperatorProfileStore(context).effective())
         val selection = SurveyFix(
             parcel.coordinate.latitude + 0.00015, parcel.coordinate.longitude - 0.0001, 5.0,
             System.currentTimeMillis(), assessment = "BORDER", boundaryDistanceMetres = 2.5,
@@ -137,7 +170,7 @@ class PublishedAlphaPreparationTest {
         val manual = store.saveEntry(reference, SurveyOrigin.MANUAL, title = "Selezione senza GPS")
         val capture = store.prepareCapture(reference, SurveyOrigin.MANUAL, selection, entry.id, survey.id)
         val original = store.fileForOriginal(capture)
-        // A technical camera-input fixture exercises the 0.2 photo pipeline without a physical camera.
+        // A technical camera-input fixture exercises the 0.3 photo pipeline without a physical camera.
         val bitmap = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
         try {
             bitmap.eraseColor(Color.BLUE)
@@ -184,18 +217,14 @@ class PublishedAlphaPreparationTest {
 
             val reports = ReportDefaultsStore(context)
             reports.save(defaults, defaults.options().rightsIdentity(reports.logo))
-            coordinator.actions.onCreateReport(ReportTarget.Inspection(survey.id), defaults.options().copy(share = false))
-            val pdfConsent = requireNotNull(withTimeout(30_000) {
-                coordinator.state.first { it.reportConsent != null }.reportConsent
-            })
-            coordinator.actions.onConfirmReportConsent(pdfConsent.token, false, true)
-            val event = withTimeout(30_000) { coordinator.events.first() } as SurveyEvent.SaveFile
-            val pdf = exportedReport(context)
-            coordinator.writeExport(event.file, Uri.fromFile(pdf))
+            val pdf = exportReport(coordinator, context, survey.id, ReportFormat.PDF, "pdf")
             verifyReadableReport(pdf)
+            val docx = exportReport(coordinator, context, survey.id, ReportFormat.DOCX, "docx")
+            ZipFile(docx).use { assertTrue(it.getEntry("word/document.xml") != null) }
             return JSONObject().put("inspectionId", survey.id).put("entryId", entry.id).put("photoId", stored.id)
+                .put("categoryId", category.id)
                 .put("originalSha256", originalHash).put("stampedSha256", stampedHash)
-                .put("reportSha256", pdf.sha256()).put("logoSha256", logoHash)
+                .put("reportSha256", pdf.sha256()).put("wordSha256", docx.sha256()).put("logoSha256", logoHash)
                 .put("partialId", partial.id).put("manualId", manual.id)
                 .put("selectionAt", selection.timestampMillis).put("selectionLatitude", selection.latitude)
                 .put("selectionLongitude", selection.longitude).put("shotAt", shot.timestampMillis)
@@ -205,8 +234,21 @@ class PublishedAlphaPreparationTest {
         }
     }
 
-    private fun exportedReport(context: Context): File =
-        checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)).resolve("sopralluogo-upgrade.pdf")
+    private suspend fun exportReport(
+        coordinator: SurveyCoordinator,
+        context: Context,
+        inspectionId: String,
+        format: ReportFormat,
+        extension: String,
+    ): File {
+        coordinator.actions.onCreateReport(ReportTarget.Inspection(inspectionId), defaults.options().copy(share = false, format = format))
+        val consent = requireNotNull(withTimeout(30_000) { coordinator.state.first { it.reportConsent != null }.reportConsent })
+        coordinator.actions.onConfirmReportConsent(consent.token, false, true)
+        val event = withTimeout(30_000) { coordinator.events.first() } as SurveyEvent.SaveFile
+        val file = checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)).resolve("sopralluogo-upgrade.$extension")
+        coordinator.writeExport(event.file, Uri.fromFile(file))
+        return file
+    }
 
     private fun verifyReadableReport(pdf: File) {
         ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
@@ -241,12 +283,6 @@ class PublishedAlphaPreparationTest {
             }
             items.firstOrNull(matches)
         }.first { it != null }!!
-    }
-
-    @Suppress("DEPRECATION")
-    private fun versionCode(context: Context): Long {
-        val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-        return if (Build.VERSION.SDK_INT >= 28) packageInfo.longVersionCode else packageInfo.versionCode.toLong()
     }
 
     private fun File.sha256(): String {

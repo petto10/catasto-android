@@ -3,6 +3,8 @@ package it.catastoitalia.app.release
 import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -30,6 +32,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import it.catastoitalia.app.ActiveInspectionSession
 import it.catastoitalia.app.CatastoViewModel
 import it.catastoitalia.app.MainActivity
 import it.catastoitalia.app.SurveyCoordinator
@@ -47,10 +50,12 @@ import it.catastoitalia.packages.MunicipalityId
 import it.catastoitalia.packages.OfflinePackages
 import it.catastoitalia.survey.SurveyEntry
 import it.catastoitalia.survey.SurveyFilter
+import it.catastoitalia.survey.SurveyFix
 import it.catastoitalia.survey.SurveyOrigin
 import it.catastoitalia.survey.SurveyStore
 import java.io.File
 import java.util.zip.ZipFile
+import org.maplibre.android.geometry.LatLng
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CoroutineScope
@@ -117,7 +122,7 @@ class SurveyEvidenceTest {
         compose.waitUntil(30_000) { existsTag("parcel-add-inspection") }
         compose.onNodeWithTag("parcel-add-inspection").performScrollTo().performClick()
         confirmReading()
-        waitForText("Mappale aggiunto al sopralluogo.")
+        waitForText("Mappale presente nel sopralluogo.")
         val withoutGps = runBlocking { store.search(SurveyFilter()).single { it.id !in priorEntries } }
         assertNull(withoutGps.fix)
 
@@ -184,10 +189,69 @@ class SurveyEvidenceTest {
             compose.onNodeWithTag("report-consent-confirm").activate()
         }
         waitForText("Archivio ZIP pronto")
-        compose.onNodeWithText("Estratti cartografici PNG · 1 file").assertIsDisplayed()
+        compose.onNodeWithText("Estratti cartografici PNG · 2 file").assertIsDisplayed()
         capture(evidence.resolve("sopralluogo-archivio-zip.png"), dialog = true)
         compose.onNodeWithText("Annulla").activate()
         runBlocking { exportEvidence(context, evidence, withGps.id, withoutGps.id) }
+        verifyActiveInspection(context, evidence, model, store, withoutGps)
+    }
+
+    private fun verifyActiveInspection(
+        context: Context, evidence: File, model: CatastoViewModel, store: SurveyStore, entry: SurveyEntry,
+    ) {
+        val inspection = entry.inspectionIds.single()
+        val lat = requireNotNull(entry.parcel.latitude)
+        val lon = requireNotNull(entry.parcel.longitude)
+        val offset = SurveyFix(lat + 0.00006, lon, 9.0, System.currentTimeMillis())
+        val exif = offset.copy(latitude = lat, longitude = lon - 0.00012, accuracyMetres = null)
+        val ids = runBlocking {
+            listOf(offset to exif, offset to null, null to null).map { (operator, shot) ->
+                val capture = store.prepareCapture(entry.parcel, entry.origin, entry.fix, entry.id, inspection, operator)
+                val original = store.fileForOriginal(capture)
+                val stamped = store.fileForStamped(capture)
+                val pixels = Bitmap.createBitmap(96, 72, Bitmap.Config.ARGB_8888)
+                try {
+                    pixels.eraseColor(Color.rgb(27, 91, 83))
+                    original.outputStream().use { assertTrue(pixels.compress(Bitmap.CompressFormat.JPEG, 92, it)) }
+                } finally {
+                    pixels.recycle()
+                }
+                original.copyTo(stamped)
+                store.commitCapture(capture.id, original, stamped, shot, notes = "Foto di collaudo").id
+            }
+        }
+        compose.onNodeWithTag("inspection-session-start").performScrollTo().activate()
+        compose.onNodeWithTag("active-inspection-panel").assertIsDisplayed()
+        compose.runOnIdle { model.setInspectionTracking(false) }
+        compose.waitUntil(20_000) { model.map.value.inspectionPhotos.size == 2 }
+        val markers = model.map.value.inspectionPhotos.associateBy { it.id }
+        assertEquals(ids.take(2).toSet(), markers.keys)
+        assertEquals(exif.longitude, requireNotNull(markers[ids[0]]).point.longitude, 1e-8)
+        assertEquals(offset.latitude, requireNotNull(markers[ids[1]]).point.latitude, 1e-8)
+        assertTrue(requireNotNull(markers[ids[1]]).estimated)
+        compose.waitUntil(20_000) {
+            compose.runOnIdle {
+                var idsInMap: Set<String> = emptySet()
+                compose.activity.window.decorView.findNativeMapView()?.getMapAsync { map ->
+                    val points = listOf(exif, offset).map { map.projection.toScreenLocation(LatLng(it.latitude, it.longitude)) }
+                    val bounds = RectF(points.minOf { it.x } - 28, points.minOf { it.y } - 28,
+                        points.maxOf { it.x } + 28, points.maxOf { it.y } + 28)
+                    idsInMap = map.queryRenderedFeatures(bounds, "inspection-photo-points")
+                        .flatMap { it.getStringProperty("photos").split(',') }.toSet()
+                }
+                ids.take(2).all(idsInMap::contains)
+            }
+        }
+        capture(evidence.resolve("sopralluogo-attivo.png"))
+        compose.onNodeWithTag("active-inspection-options").activate()
+        compose.onNodeWithTag("active-inspection-pause").activate()
+        compose.onNodeWithTag("active-inspection-resume").assertIsDisplayed()
+        assertEquals(inspection, ActiveInspectionSession(context).current?.id)
+        assertEquals(false, ActiveInspectionSession(context).current?.running)
+        compose.onNodeWithTag("active-inspection-resume").activate()
+        compose.waitUntil(15_000) { ActiveInspectionSession(context).current?.running == true }
+        compose.runOnIdle { model.endActiveInspection() }
+        assertNull(ActiveInspectionSession(context).current)
     }
 
     private fun confirmReading() {

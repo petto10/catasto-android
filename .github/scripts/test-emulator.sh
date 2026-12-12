@@ -38,10 +38,12 @@ adb shell -T run-as "$report_test" sh -c '"cat > files/F205.gpkg"' < "$fixtures/
 adb shell am instrument -w -r -e bizzaronePath A898.gpkg -e milanoPath F205.gpkg -e requireFixtures true \
     "$report_test/androidx.test.runner.AndroidJUnitRunner" | tee "$report/report-instrumentation.txt"
 grep -Eq '^OK \([1-9][0-9]* tests?\)' "$report/report-instrumentation.txt"
-for name in relazione-bizzarone relazione-bizzarone-milano; do
+for name in relazione-bizzarone relazione-bizzarone-milano sopralluogo-tre-mappali; do
     adb exec-out run-as "$report_test" cat "files/evidence/$name.pdf" > "$report/$name.pdf"
     test "$(head -c 5 "$report/$name.pdf")" = '%PDF-'
 done
+adb exec-out run-as "$report_test" cat files/evidence/sopralluogo-tre-mappali.docx > "$report/sopralluogo-tre-mappali.docx"
+unzip -tq "$report/sopralluogo-tre-mappali.docx"
 
 adb install -r -t app/build/outputs/apk/debug/app-debug.apk
 adb install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -74,7 +76,7 @@ if [[ "${CATASTO_RUN_LIVE_RELEASE:-true}" == true ]]; then
 fi
 
 if [[ "${CATASTO_TEST_SURVEY:-true}" == true ]]; then
-    for name in sopralluogo-conferma-foto sopralluogo-opzioni-pdf sopralluogo-verifica-gps sopralluogo-bizzarone sopralluogo-archivio-zip beta-impostazioni; do
+    for name in sopralluogo-conferma-foto sopralluogo-opzioni-pdf sopralluogo-verifica-gps sopralluogo-bizzarone sopralluogo-archivio-zip beta-impostazioni sopralluogo-attivo; do
         collect_capture "$name"
     done
     for name in relazione-rilievo-gps relazione-rilievo-manuale; do

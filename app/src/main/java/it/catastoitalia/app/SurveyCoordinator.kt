@@ -19,6 +19,7 @@ import it.catastoitalia.app.ui.InspectionZipReady
 import it.catastoitalia.app.ui.InspectionZipState
 import it.catastoitalia.app.ui.ParcelInfo
 import it.catastoitalia.app.ui.ParcelOrigin
+import it.catastoitalia.app.ui.PhotoCorrectionInfo
 import it.catastoitalia.app.ui.ReportFormat
 import it.catastoitalia.app.ui.ReportOptions
 import it.catastoitalia.app.ui.ReportSection
@@ -28,6 +29,7 @@ import it.catastoitalia.app.ui.SurveyActions
 import it.catastoitalia.app.ui.SurveySavePurpose
 import it.catastoitalia.app.ui.SurveyState
 import it.catastoitalia.cadastre.Polygon
+import it.catastoitalia.photo.PhotoOperatorPosition
 import it.catastoitalia.photo.PhotoStamp
 import it.catastoitalia.photo.SurveyPhotoStore
 import it.catastoitalia.report.DocxReport
@@ -78,6 +80,7 @@ internal class SurveyCoordinator(
     private val nearbyBoundaries: (SurveyParcel) -> List<Polygon>,
     private val needsConfirmation: (SurveyReference) -> Boolean,
     private val message: (String) -> Unit,
+    private val onInspectionParcelConfirmed: (String, String) -> Unit = { _, _ -> },
 ) {
     private val storage = SurveyStore(context)
     private val camera = SurveyPhotoStore(context)
@@ -118,25 +121,31 @@ internal class SurveyCoordinator(
                 .collect { (archive, pending) ->
                     val saved = archive.entries.map { entry ->
                         SavedParcelInfo(entry.id, entry.title, entry.notes, entry.snapshot().display(),
-                            photos = entry.photos.mapNotNull(::photoInfo))
+                            photos = entry.photos.map(::photoInfo))
                     }
                     val inspections = archive.inspections.map { inspection ->
                         InspectionInfo(
                             inspection.id,
                             InspectionDraft(inspection.title, inspection.description,
                                 Instant.ofEpochMilli(inspection.dateMillis).atZone(ZoneId.systemDefault()).toLocalDate(),
-                                inspection.notes, inspection.category),
-                            inspection.entries.map { InspectionParcelInfo(it.id, it.snapshot().display()) },
-                            inspection.photos.mapNotNull(::photoInfo),
+                                inspection.notes, inspection.category, inspection.suggestedInterventions),
+                            inspection.entries.map {
+                                InspectionParcelInfo(
+                                    it.id, it.snapshot().display(), geometryGeoJson = it.parcel.geometryGeoJson,
+                                    notes = it.inspectionNotes.orEmpty(),
+                                )
+                            },
+                            inspection.photos.map(::photoInfo),
                             inspection.operator,
                             hasArchivedGeometry = inspection.entries.any { it.parcel.hasArchivedGeometry },
                             hasArchivedCoordinates = inspection.entries.any { it.fix != null || it.parcel.latitude != null } ||
-                                inspection.photos.any { it.selectionFix != null || it.shotFix != null },
+                                inspection.photos.any { it.selectionFix != null || it.operatorFix != null || it.shotFix != null },
                         )
                     }
                     val canRecover = pending?.let { storage.fileForOriginal(it).length() > 0L } == true
                     _state.update {
                         it.copy(savedParcels = saved, inspections = inspections, lockedReference = pending?.snapshot()?.display(),
+                            lockedOperatorFix = pending?.operatorFix?.display(),
                             canFinalizeInterruptedCapture = canRecover)
                     }
                 }
@@ -168,11 +177,25 @@ internal class SurveyCoordinator(
         onRemoveInspectionParcel = { inspectionId, entryId ->
             perform("Rimozione del mappale non riuscita.") { storage.unlinkEntry(inspectionId, entryId) }
         },
+        onSetInspectionParcelNotes = { inspectionId, entryId, notes ->
+            perform("Salvataggio delle note del mappale non riuscito.") {
+                storage.updateInspectionParcelNotes(inspectionId, entryId, notes)
+            }
+        },
         onPrepareCapture = { prepareCapture(it) },
         onConfirmCapture = ::confirmCapture,
         onCancelCapture = ::cancelCapture,
         onFinalizeInterruptedCapture = ::resumeCapture,
         onEditPhoto = { _, id, notes -> perform("Salvataggio delle note non riuscito.") { storage.updatePhotoNotes(id, notes) } },
+        onSetPhotoDescription = { id, description -> perform("Salvataggio della descrizione non riuscito.") {
+            storage.updatePhotoDescription(id, description)
+        } },
+        onReorderPhotos = { inspectionId, entryId, orderedPhotoIds -> perform("Riordino delle fotografie non riuscito.") {
+            storage.reorderPhotos(inspectionId, entryId, orderedPhotoIds)
+        } },
+        onReassociatePhoto = { photoId, inspectionId, entryId -> perform("Cambio di associazione non riuscito.") {
+            storage.reassociatePhoto(photoId, inspectionId, entryId)
+        } },
         onDeletePhoto = { _, id -> perform("Eliminazione della fotografia non riuscita.") { storage.deletePhoto(id) } },
         onSharePhoto = { _, id -> sharePhoto(id, original = false) },
         onShareOriginalPhoto = { id -> sharePhoto(id, original = true) },
@@ -204,8 +227,12 @@ internal class SurveyCoordinator(
 
     private fun saveInspection(id: String?, draft: InspectionDraft) = perform("Salvataggio del sopralluogo non riuscito.") {
         val date = draft.date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        if (id == null) storage.saveInspection(draft.title, draft.description, date, draft.notes, draft.category, operatorStore.effective())
-        else storage.updateInspection(id, draft.title, draft.description, date, draft.notes, draft.category)
+        if (id == null) storage.saveInspection(
+            draft.title, draft.description, date, draft.notes, draft.category, operatorStore.effective(),
+            suggestedInterventions = draft.suggestedInterventions,
+        ) else storage.updateInspection(
+            id, draft.title, draft.description, date, draft.notes, draft.category, suggestedInterventions = draft.suggestedInterventions,
+        )
     }
 
     private fun prepareCapture(start: CaptureStart, purpose: SurveySavePurpose = SurveySavePurpose.PHOTO) = perform("Impossibile preparare il riferimento catastale.") {
@@ -225,9 +252,17 @@ internal class SurveyCoordinator(
     private suspend fun prepareChoices(start: CaptureStart, purpose: SurveySavePurpose) {
         val archive = storage.archive.value
         val inspection = archive.inspections.firstOrNull { it.id == start.inspectionId }
-        val entry = archive.entries.firstOrNull { it.id == (start.savedParcelId ?: start.inspectionParcelId) }
-        if (purpose == SurveySavePurpose.INSPECTION && inspection?.entries.orEmpty().any { it.parcel.display().id == start.parcel?.id }) {
-            message("Il mappale è già nel sopralluogo.")
+        if (start.inspectionId != null && inspection == null) {
+            message("Il sopralluogo non è più disponibile.")
+            return
+        }
+        val entry = when {
+            start.inspectionParcelId != null -> inspection?.entries?.firstOrNull { it.id == start.inspectionParcelId }
+            start.savedParcelId != null -> archive.entries.firstOrNull { it.id == start.savedParcelId }
+            else -> null
+        }
+        if (entry == null && (start.inspectionParcelId != null || start.savedParcelId != null)) {
+            message("Il mappale archiviato non è più disponibile.")
             return
         }
         val options = buildList {
@@ -270,27 +305,34 @@ internal class SurveyCoordinator(
         if (prompt.token != confirmation.token || _state.value.captureInProgress) return@perform
         val choice = choices[confirmation.referenceId] ?: return@perform
         if (choice.requiresConfirmation && !confirmation.acknowledgeUncertainty) return@perform
-        val reference = if (choice.usesLiveGps) {
+        val isPhoto = prompt.purpose == SurveySavePurpose.PHOTO
+        val liveFix = if (isPhoto || choice.usesLiveGps) {
             val observation = confirmation.observation
             val cadastralId = choice.reference.parcel.display().id
-            val fix = if (confirmation.withoutGps) {
+            if (confirmation.withoutGps) {
                 if (!confirmation.acknowledgeUncertainty) return@perform
                 null
             } else {
                 if (observation?.requiresAcknowledgement(cadastralId) == true && !confirmation.acknowledgeUncertainty) return@perform
                 observation?.freezeFor(cadastralId, SystemClock.elapsedRealtime()) ?: run {
-                    message("Rilevazione non più recente. Acquisisci di nuovo la posizione o conferma il salvataggio senza GPS.")
+                    message("Rilevazione GPS scaduta. Acquisisci di nuovo la posizione o conferma senza GPS.")
                     return@perform
                 }
             }
-            choice.reference.withLiveFix(fix, System.currentTimeMillis())
-        } else choice.reference
-        _state.update { it.copy(capturePrompt = null, captureInProgress = prompt.purpose == SurveySavePurpose.PHOTO) }
+        } else null
+        val reference = if (choice.usesLiveGps) choice.reference.withLiveFix(liveFix, System.currentTimeMillis()) else choice.reference
+        _state.update { it.copy(capturePrompt = null, captureInProgress = isPhoto) }
         choices = emptyMap()
-        if (prompt.purpose != SurveySavePurpose.PHOTO) {
+        if (!isPhoto) {
             val inspectionId = if (prompt.purpose == SurveySavePurpose.INSPECTION) requireNotNull(prompt.inspectionId) else null
-            storage.saveEntry(reference.parcel, reference.origin, reference.fix, inspectionId = inspectionId)
-            message(if (inspectionId == null) "Mappale salvato nell’archivio." else "Mappale aggiunto al sopralluogo.")
+            if (inspectionId == null) {
+                storage.saveEntry(reference.parcel, reference.origin, reference.fix)
+                message("Mappale salvato nell’archivio.")
+            } else {
+                val entry = storage.attachOrReuseEntry(inspectionId, reference.parcel, reference.origin, reference.fix, reference.recordedAt)
+                onInspectionParcelConfirmed(inspectionId, entry.id)
+                message("Mappale presente nel sopralluogo.")
+            }
             return@perform
         }
         try {
@@ -298,8 +340,11 @@ internal class SurveyCoordinator(
             val inspectionId = prompt.inspectionId ?: confirmation.inspectionId ?: newTitle?.let {
                 storage.saveInspection(it, "", System.currentTimeMillis(), "", generalInspectionCategory, operatorStore.effective()).id
             }
-            val pending = if (choice.usesLiveGps) storage.prepareNewCapture(reference.parcel, reference.origin, reference.fix, inspectionId)
-            else storage.prepareCapture(reference.parcel, reference.origin, reference.fix, choice.entryId, inspectionId)
+            val pending = if (choice.usesLiveGps) {
+                storage.prepareNewCapture(reference.parcel, reference.origin, reference.fix, inspectionId, operatorFix = liveFix)
+            } else {
+                storage.prepareCapture(reference.parcel, reference.origin, reference.fix, choice.entryId, inspectionId, operatorFix = liveFix)
+            }
             val uri = camera.cameraUri(storage.fileForOriginal(pending))
             outbound.send(SurveyEvent.OpenCamera(uri))
         } catch (error: Exception) {
@@ -342,6 +387,10 @@ internal class SurveyCoordinator(
                     isParcelPoint = fix == null,
                     accuracyMetres = fix?.accuracyMetres,
                     captureStartedAtMillis = pending.startedAtMillis,
+                    showOperatorPosition = true,
+                    operatorPosition = pending.operatorFix?.let {
+                        PhotoOperatorPosition(it.latitude, it.longitude, it.accuracyMetres, it.assessment)
+                    },
                 ),
             )
             val shotLatitude = artifact.shotLatitude
@@ -349,7 +398,10 @@ internal class SurveyCoordinator(
             val shot = if (shotLatitude != null && shotLongitude != null) {
                 SurveyFix(shotLatitude, shotLongitude, artifact.shotAccuracyMetres, artifact.capturedAtMillis)
             } else null
-            storage.commitCapture(pending.id, artifact.original, artifact.stamped, shot, artifact.capturedAtMillis)
+            val photo = storage.commitCapture(pending.id, artifact.original, artifact.stamped, shot, artifact.capturedAtMillis)
+            val inspectionId = photo.inspectionId
+            val entryId = photo.entryId
+            if (inspectionId != null && entryId != null) onInspectionParcelConfirmed(inspectionId, entryId)
             message("Fotografia e originale salvati.")
         } finally {
             completingPhoto = false
@@ -519,20 +571,27 @@ internal class SurveyCoordinator(
         val current = (target as? ReportTarget.CurrentParcel)?.let { requireSnapshot(it.parcel, it.origin) }
         val reportId = options.identifier.ifBlank { inspection?.id ?: entries.singleOrNull()?.id ?: UUID.randomUUID().toString() }
         val sections = options.sections
+        val inspectionPhotos = inspection?.takeIf { ReportSection.PHOTOS in sections }?.photosInReportOrder().orEmpty()
+        val photosByEntry = inspectionPhotos.groupBy(SurveyPhoto::entryId)
+        fun reportPhoto(photo: SurveyPhoto): ReportImage? {
+            val file = if (ReportSection.GPS in sections && ReportSection.COORDINATES in sections)
+                storage.fileForStamped(photo) else storage.fileForOriginal(photo)
+            return file.takeIf(File::isFile)?.let(photo::forReport)
+        }
         val reportParcels = if (current != null) listOf(current.forReport(
             nearby = if (ReportSection.CARTOGRAPHY in sections) nearbyBoundaries(current.parcel) else emptyList(),
         )) else entries.map { entry ->
             val images = if (ReportSection.PHOTOS in sections) {
-                val allowed = if (inspection != null) entry.photos.filter { it.inspectionId == null || it.inspectionId == inspection.id } else entry.photos
-                allowed.mapNotNull { photo ->
-                    val file = if (ReportSection.GPS in sections && ReportSection.COORDINATES in sections)
-                        storage.fileForStamped(photo) else storage.fileForOriginal(photo)
-                    file.takeIf(File::isFile)?.let(photo::forReport)
-                }
+                val allowed = if (inspection != null) photosByEntry[entry.id].orEmpty() else entry.photos.inReportOrder()
+                allowed.mapNotNull(::reportPhoto)
             } else emptyList()
-            entry.snapshot().forReport(entry.notes, images,
+            entry.snapshot().forReport(entry.inspectionNotes ?: entry.notes, images,
                 nearby = if (ReportSection.CARTOGRAPHY in sections) nearbyBoundaries(entry.parcel) else emptyList())
         }
+        val generalPhotos = if (target is ReportTarget.Inspection) {
+            val parcelIds = entries.mapTo(mutableSetOf(), SurveyEntry::id)
+            inspectionPhotos.filter { it.entryId !in parcelIds }.mapNotNull(::reportPhoto)
+        } else emptyList()
         val operator = if (inspection != null) inspection.operator else operatorStore.effective()
         val config = ReportConfig(
             title = options.title,
@@ -541,6 +600,7 @@ internal class SurveyCoordinator(
             professional = options.surveyor,
             header = options.header,
             logo = logoFile?.let { file -> ReportImage { file.inputStream() } },
+            photoLayout = options.photoLayout,
             sections = ReportSections(
                 cartography = ReportSection.CARTOGRAPHY in sections,
                 coordinates = ReportSection.COORDINATES in sections,
@@ -555,7 +615,8 @@ internal class SurveyCoordinator(
         val payload = ReportPayload(
             parcels = reportParcels,
             projectName = inspection?.title,
-            notes = listOfNotNull(inspection?.description, inspection?.notes).filter(String::isNotBlank).joinToString("\n"),
+            notes = inspection?.description?.takeIf(String::isNotBlank),
+            photos = generalPhotos,
             reportId = reportId,
             inspectionId = inspection?.id,
             inspectionDate = options.date.atStartOfDay(ZoneId.systemDefault()).toInstant(),
@@ -563,6 +624,8 @@ internal class SurveyCoordinator(
             operator = operator?.let {
                 ReportOperator(it.fullName, it.qualification, it.organization, it.office, it.employeeId, it.registration, it.contact)
             },
+            conclusions = inspection?.notes?.takeIf(String::isNotBlank),
+            suggestedInterventions = inspection?.suggestedInterventions?.takeIf(String::isNotBlank),
         )
         config to payload
     }
@@ -596,11 +659,27 @@ internal class SurveyCoordinator(
 
     private fun entry(id: String): SurveyEntry = requireNotNull(storage.archive.value.entries.firstOrNull { it.id == id })
 
-    private fun photoInfo(photo: SurveyPhoto): InspectionPhotoInfo? {
-        val parcel = photo.parcel ?: return null
-        return InspectionPhotoInfo(photo.id, photo.capturedAtMillis,
-            SurveyReference(parcel, photo.origin, photo.selectionFix, photo.capturedAtMillis).display(), photo.notes,
-            storage.fileForStamped(photo).absolutePath, photo.shotFix?.display())
+    private fun photoInfo(photo: SurveyPhoto): InspectionPhotoInfo {
+        val stamped = storage.fileForStamped(photo).absolutePath
+        return InspectionPhotoInfo(
+            id = photo.id,
+            capturedAtMillis = photo.capturedAtMillis,
+            reference = photo.parcel?.let { SurveyReference(it, photo.origin, photo.selectionFix, photo.capturedAtMillis).display() },
+            lockedFix = photo.selectionFix?.display(),
+            notes = photo.notes,
+            thumbnailPath = stamped,
+            captureFix = photo.shotFix?.display(),
+            operatorFix = photo.operatorFix?.display(),
+            description = photo.description,
+            sortOrder = photo.sortOrder,
+            associationCorrections = photo.associationCorrections.map {
+                PhotoCorrectionInfo(it.id, it.previousParcel?.display(), it.newParcel.display(), it.changedAtMillis)
+            },
+            originalPath = storage.fileForOriginal(photo).absolutePath,
+            stampedPath = stamped,
+            currentParcel = photo.currentParcel?.display(),
+            inspectionParcelId = photo.entryId,
+        )
     }
 
     private fun PendingCapture.snapshot() = parcel?.let { SurveyReference(it, origin, selectionFix, startedAtMillis) }

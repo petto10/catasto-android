@@ -12,7 +12,7 @@ import java.io.File
 import java.io.FileOutputStream
 
 private const val ARCHIVE_INDEX = "records.json"
-private const val ARCHIVE_VERSION = 1
+private const val ARCHIVE_VERSION = 2
 private const val MAX_RECORD_BYTES = 48L * 1024 * 1024
 private val archiveId = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
@@ -29,11 +29,12 @@ private enum class ArchiveTable(
 ) {
     ENTRIES("entries", listOf("id", "title", "notes", "parcel", "municipality_code", "source_version", "origin"),
         listOf("source_fid", "created_at"), listOf("selection_fix")),
-    INSPECTIONS("inspections", listOf("id", "title", "description", "notes"), listOf("date", "created_at"),
+    INSPECTIONS("inspections", listOf("id", "title", "description", "notes", "suggested_interventions"), listOf("date", "created_at"),
         listOf("operator_profile", "category_id", "category_name")),
-    LINKS("inspection_entries", listOf("inspection_id", "entry_id")),
-    PHOTOS("photos", listOf("id", "original_path", "stamped_path", "notes", "origin"), listOf("captured_at"),
-        listOf("parcel", "selection_fix", "shot_fix", "entry_id", "inspection_id")),
+    LINKS("inspection_entries", listOf("inspection_id", "entry_id", "notes")),
+    PHOTOS("photos", listOf("id", "original_path", "stamped_path", "notes", "origin", "description"),
+        listOf("captured_at", "sort_order"), listOf("parcel", "selection_fix", "shot_fix", "entry_id", "inspection_id", "operator_fix",
+            "association_corrections")),
 }
 
 private class BackupRows(val rows: Map<ArchiveTable, List<BackupRow>>) {
@@ -180,24 +181,37 @@ private fun readBackupIndex(source: File): BackupRows {
     val file = source.resolve(ARCHIVE_INDEX)
     require(file.isFile && file.length() in 1..MAX_RECORD_BYTES) { "Indice del sopralluogo non valido." }
     val json = JSONObject(file.readText())
-    require(json.getInt("version") == ARCHIVE_VERSION) { "Versione dell’archivio sopralluoghi non compatibile." }
+    val version = json.getInt("version")
+    require(version in 1..ARCHIVE_VERSION) { "Versione dell’archivio sopralluoghi non compatibile." }
     val snapshot = BackupRows(ArchiveTable.entries.associateWith { table ->
         val records = json.getJSONArray(table.key)
         require(records.length() <= 120_000)
         List(records.length()) { index ->
             val data = records.getJSONObject(index)
             buildMap<String, Any?> {
-                table.requiredText.forEach { put(it, data.get(it) as String) }
+                val legacyText = when (table) {
+                    ArchiveTable.INSPECTIONS -> "suggested_interventions"
+                    ArchiveTable.LINKS -> "notes"
+                    ArchiveTable.PHOTOS -> "description"
+                    ArchiveTable.ENTRIES -> null
+                }
+                table.requiredText.forEach { key ->
+                    put(key, if (version == 1 && key == legacyText) "" else data.get(key) as String)
+                }
                 table.numbers.forEach { key ->
-                    val number = data.get(key)
+                    val number = if (version == 1 && key == "sort_order") 0 else data.get(key)
                     require(number is Int || number is Long)
                     put(key, (number as Number).toLong())
                 }
-                table.optional.forEach { put(it, data.opt(it).takeUnless { value -> value == JSONObject.NULL } as String?) }
+                table.optional.forEach { key ->
+                    val legacy = version == 1 && key in setOf("operator_fix", "association_corrections")
+                    put(key, if (legacy) null else data.opt(key).takeUnless { value -> value == JSONObject.NULL } as String?)
+                }
             }
         }
     })
     val entries = recordIds(snapshot[ArchiveTable.ENTRIES])
+    val entryParcels = snapshot[ArchiveTable.ENTRIES].associate { it.getValue("id") to it.getValue("parcel") }
     val inspections = recordIds(snapshot[ArchiveTable.INSPECTIONS])
     recordIds(snapshot[ArchiveTable.PHOTOS])
     val links = snapshot[ArchiveTable.LINKS]
@@ -225,6 +239,19 @@ private fun readBackupIndex(source: File): BackupRows {
         (row["operator_profile"] as String?)?.let { JSONObject(it) }
     }
     for (row in snapshot[ArchiveTable.PHOTOS]) {
+        require(row["sort_order"] as Long in 0 until Long.MAX_VALUE)
+        (row["operator_fix"] as String?)?.let(::decodeFix)
+        (row["association_corrections"] as String?)?.let { raw ->
+            val corrections = decodeCorrections(raw)
+            var previous = (row["parcel"] as String?)?.let(::decodeParcel)
+            val seen = hashSetOf<String>()
+            for (record in corrections) {
+                require(record.previousParcel == previous && archiveId.matches(record.id) && seen.add(record.id))
+                previous = record.newParcel
+            }
+            val target = (entryParcels[row["entry_id"]] as String?)?.let(::decodeParcel)
+            require(corrections.isNotEmpty() && previous == target)
+        }
         require(row["entry_id"] == null || row["entry_id"] in entries)
         require(row["inspection_id"] == null || row["inspection_id"] in inspections)
         val id = row.getValue("id")

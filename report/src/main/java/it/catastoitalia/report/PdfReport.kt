@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
+import android.text.StaticLayout
 import it.catastoitalia.cadastre.Coordinate
 import java.io.OutputStream
 import java.text.NumberFormat
@@ -49,33 +50,48 @@ object PdfReport {
 private fun planReport(config: ReportConfig, payload: ReportPayload): List<ReportPages.Page> {
     val sections = config.sections
     val pages = ReportPages()
-    if (payload.parcels.size != 1) {
+    val overview = payload.inspectionId != null || payload.parcels.size != 1
+    if (overview) {
         pages.begin("Riepilogo del sopralluogo")
         pages.inspectionContext(config, payload)
+        val counts = buildList {
+            add("Mappali · ${payload.parcels.size}")
+            if (sections.photos) add("Fotografie · ${payload.parcels.sumOf { it.photos.size } + payload.photos.size}")
+        }
+        pages.text(counts.joinToString("     |     "))
+        if (sections.cartography && payload.parcels.isNotEmpty()) {
+            pages.heading("Inquadramento catastale generale")
+            pages.block(MAP_BLOCK_HEIGHT) { canvas, top -> canvas.drawReportOverview(payload.parcels, top) }
+        }
         pages.heading("Particelle incluse")
         if (payload.parcels.isEmpty()) pages.text("Nessuna particella associata.")
         payload.parcels.forEachIndexed { index, item ->
-            pages.text("${index + 1}. ${item.municipalityName} · ${item.parcel.reference}")
+            val photos = if (sections.photos) " · Foto ${item.photos.size}" else ""
+            pages.text("${index + 1}. ${item.municipalityName} · ${item.parcel.reference}$photos")
         }
-        pages.projectSections(sections, payload)
     }
+    var photoNumber = 1
     payload.parcels.forEachIndexed { index, item ->
-        val label = if (payload.parcels.size > 1) "Particella ${index + 1} di ${payload.parcels.size}" else "Scheda della particella"
+        val label = if (overview) "Mappale ${index + 1} di ${payload.parcels.size}" else "Scheda della particella"
+        val photos = item.photos.numbered(photoNumber)
+        photoNumber += photos.size
         pages.begin(label)
-        if (payload.parcels.size == 1) pages.inspectionContext(config, payload)
+        if (!overview) pages.inspectionContext(config, payload)
         pages.cadastralIdentity(item, sections.measurements)
         if (sections.cartography) {
             pages.heading("Estratto vettoriale indicativo")
             pages.block(MAP_BLOCK_HEIGHT) { canvas, top ->
-                canvas.drawReportMap(item, item.gps.takeIf { sections.gps }, top)
+                val mapped = if (sections.photos && sections.gps && sections.coordinates) photos else emptyList()
+                canvas.drawReportMap(item, item.gps.takeIf { sections.gps }, top, mapped)
             }
         }
         if (sections.coordinates || sections.qrCode) pages.coordinateReference(item, sections)
         if (sections.gps) pages.position(item)
         if (sections.notes) pages.notes("Note sulla particella", item.notes)
-        if (sections.photos) pages.photographs(item.photos, sections)
+        if (sections.photos) pages.photographs(photos, config, "Fotografie del mappale")
     }
-    if (payload.parcels.size == 1) pages.projectSections(sections, payload)
+    if (sections.photos) pages.photographs(payload.photos.numbered(photoNumber), config, "Fotografie del sopralluogo")
+    pages.projectSections(sections, payload)
     if (sections.signature) {
         pages.block(58f) { canvas, top ->
             canvas.drawLine(MARGIN, top + 44, MARGIN + 235, top + 44, stroke(Ink.muted, 0.65f))
@@ -105,8 +121,11 @@ private fun ReportPages.projectSections(sections: ReportSections, payload: Repor
             text(listOf(measurement.title, metrics.joinToString(" · ")).filter(String::isNotBlank).joinToString("  |  "))
         }
     }
-    if (sections.notes) notes("Note del sopralluogo", payload.notes)
-    if (sections.photos) photographs(payload.photos, sections, "Fotografie del sopralluogo")
+    if (sections.notes) {
+        notes("Note del sopralluogo", payload.notes)
+        notes("Conclusioni", payload.conclusions)
+        notes("Interventi suggeriti", payload.suggestedInterventions)
+    }
 }
 
 private fun ReportPages.cadastralIdentity(item: ReportParcel, includeArea: Boolean) {
@@ -199,33 +218,63 @@ private fun ReportPages.notes(title: String, notes: String?) {
     }
 }
 
-private fun ReportPages.photographs(images: List<ReportImage>, sections: ReportSections, title: String = "Fotografie della particella") {
-    if (images.isEmpty()) return
-    images.forEachIndexed { index, image ->
-        block(219f) { canvas, top ->
-            canvas.putText("$title · ${index + 1}/${images.size}", MARGIN, top, CONTENT_WIDTH, 12.6f, Ink.deep, bold = true)
-            val bounds = RectF(MARGIN, top + 19, PAGE_WIDTH - MARGIN, top + 212)
-            canvas.card(bounds, Ink.mapGround)
-            val pixels = decodeImage(image, 1_600)
-            if (pixels == null) {
-                canvas.putText("Immagine non disponibile.", MARGIN + 12, top + 29, CONTENT_WIDTH - 24, 10.5f, Ink.muted)
-            } else {
-                canvas.drawFitted(pixels, RectF(bounds).apply { inset(5f, 5f) })
+private fun ReportPages.photographs(photos: List<NumberedReportPhoto>, config: ReportConfig, title: String) {
+    val compact = config.photoLayout == ReportPhotoLayout.TWO_PER_ROW
+    val fullPage = config.photoLayout == ReportPhotoLayout.FULL_PAGE
+    val columns = if (compact) 2 else 1
+    val gap = 12f
+    val cellWidth = if (compact) (CONTENT_WIDTH - gap) / 2 else CONTENT_WIDTH
+    val imageHeight = when (config.photoLayout) {
+        ReportPhotoLayout.ONE_PER_ROW -> 196f
+        ReportPhotoLayout.TWO_PER_ROW -> 146f
+        ReportPhotoLayout.FULL_PAGE -> 400f
+    }
+    photos.chunked(columns).forEachIndexed { rowIndex, row ->
+        if (fullPage) beginNewPage()
+        val cells = row.map { photo ->
+            val (description, more) = photo.description(config.sections, compact)
+            val paragraphs = listOf(textLayout(photo.title, cellWidth, 11f, Ink.deep, bold = true)) +
+                listOf(description.takeIf(String::isNotBlank)?.let { textLayout(it, cellWidth, 10f) }).filterNotNull() +
+                photo.metadata(config.sections).map { textLayout(it, cellWidth, 9f, Ink.muted) }
+            PhotoCell(photo, paragraphs, more)
+        }
+        val heading = if (rowIndex == 0) 24f else 0f
+        val textHeight = cells.maxOf { cell -> cell.paragraphs.sumOf { it.height + 4 } }
+        block(heading + imageHeight + textHeight + 16) { canvas, top ->
+            if (heading > 0) canvas.putText(title, MARGIN, top + 2, CONTENT_WIDTH, 13f, Ink.deep, bold = true)
+            cells.forEachIndexed { column, cell ->
+                val left = MARGIN + column * (cellWidth + gap)
+                val y = top + heading
+                canvas.drawLayout(cell.paragraphs.first(), left, y)
+                val imageTop = y + cell.paragraphs.first().height + 5f
+                canvas.drawPhotograph(cell.photo.image, RectF(left, imageTop, left + cellWidth, imageTop + imageHeight))
+                var captionTop = imageTop + imageHeight + 5f
+                cell.paragraphs.drop(1).forEach { paragraph ->
+                    canvas.drawLayout(paragraph, left, captionTop)
+                    captionTop += paragraph.height + 4f
+                }
             }
         }
-        if (sections.notes) text(image.caption)
-        image.capturedAt?.let { text("Scatto ${timestampFormat.format(it)}", size = 9f, color = Ink.muted) }
-        if (sections.gps && sections.coordinates) {
-            image.selectionCoordinate?.let { text(photographCoordinate("Posizione di selezione", it, image.selectionAccuracyMeters),
-                size = 9f, color = Ink.muted) }
-            image.captureCoordinate?.let { text(photographCoordinate("Posizione di scatto", it, image.captureAccuracyMeters),
-                size = 9f, color = Ink.muted) }
-        }
+        cells.forEach { cell -> notes("${cell.photo.title} · Descrizione (continua)", cell.continuation) }
+        if (fullPage) reserveRestOfPage()
     }
 }
 
-private fun photographCoordinate(title: String, point: Coordinate, accuracy: Double?): String =
-    listOfNotNull(title, pointText(point), accuracy?.let { "± ${reportNumber(it, 1)} m" }).joinToString("   ·   ")
+private data class PhotoCell(val photo: NumberedReportPhoto, val paragraphs: List<StaticLayout>, val continuation: String)
+
+private fun Canvas.drawPhotograph(image: ReportImage, bounds: RectF) {
+    card(bounds, Ink.mapGround)
+    val pixels = decodeImage(image, 1_200)
+    if (pixels == null) {
+        putText("Immagine non disponibile.", bounds.left + 12, bounds.top + 10, bounds.width() - 24, 10.5f, Ink.muted)
+    } else {
+        try {
+            drawFitted(pixels, RectF(bounds).apply { inset(5f, 5f) })
+        } finally {
+            pixels.recycle()
+        }
+    }
+}
 
 private fun Canvas.drawHeader(config: ReportConfig, payload: ReportPayload, logo: Bitmap?, label: String) {
     val left = if (logo == null) MARGIN else MARGIN + 66

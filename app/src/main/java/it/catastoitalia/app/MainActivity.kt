@@ -93,6 +93,11 @@ class MainActivity : ComponentActivity() {
         else model.surveyLocationPermissionDenied()
     }
 
+    private val requestInspectionLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        model.setInspectionTracking(hasPreciseLocation())
+        if (!hasPreciseLocation()) model.message("Per rilevare i cambi di mappale, consenti la posizione precisa.")
+    }
+
     private val requestNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     private val createDocument = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -145,7 +150,13 @@ class MainActivity : ComponentActivity() {
             onSearch = model::search,
             onSelectParcel = model::selectParcel,
             onSelectGpsParcel = model::selectGpsParcel,
-            survey = model.survey.actions.copy(onPickReportLogo = { chooseLogo.launch(arrayOf("image/*")) }),
+            survey = model.survey.actions.copy(
+                onPickReportLogo = { chooseLogo.launch(arrayOf("image/*")) },
+                onStartActiveInspection = { model.startActiveInspection(it, hasPreciseLocation()) },
+                onPauseActiveInspection = model::pauseActiveInspection,
+                onEndActiveInspection = model::endActiveInspection,
+                onShowInspectionParcel = model::showArchivedInspectionParcel,
+            ),
             onCloseParcel = model::closeParcel,
             onToggleFavorite = model::toggleFavorite,
             onShareCoordinates = ::shareCoordinates,
@@ -175,6 +186,15 @@ class MainActivity : ComponentActivity() {
             onCancelDownload = model::cancelDownload,
             onDeleteDownload = model::deleteDownload,
             onMessageShown = { model.message(null) },
+            onInspectionMapVisible = model::setInspectionMapVisible,
+            onInspectionTracking = { enabled ->
+                if (!enabled || hasPreciseLocation()) model.setInspectionTracking(enabled)
+                else requestInspectionLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            },
+            onUseActiveInspectionParcel = model::useActiveInspectionParcel,
+            onAcceptInspectionOffer = model::acceptInspectionOffer,
+            onDismissInspectionOffer = model::dismissInspectionOffer,
+            onCloseInspectionPhoto = model::closeInspectionPhoto,
         )
 
         setContent {
@@ -217,6 +237,8 @@ class MainActivity : ComponentActivity() {
                         onCameraIdle = model::onCameraIdle,
                         onMapError = model::onMapError,
                         visible = mapVisible,
+                        photos = map.inspectionPhotos,
+                        onPhotosTap = model::showInspectionPhotos,
                     )
                 }
             }

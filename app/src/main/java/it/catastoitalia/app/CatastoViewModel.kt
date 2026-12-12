@@ -19,6 +19,10 @@ import it.catastoitalia.app.ui.DownloadTarget
 import it.catastoitalia.app.ui.ExportFormat
 import it.catastoitalia.app.ui.GpsSignal
 import it.catastoitalia.app.ui.AcquisitionStatus
+import it.catastoitalia.app.ui.ActiveInspection
+import it.catastoitalia.app.ui.CaptureStart
+import it.catastoitalia.app.ui.InspectionParcelInfo
+import it.catastoitalia.app.ui.InspectionParcelOffer
 import it.catastoitalia.app.ui.GnssDuration
 import it.catastoitalia.app.ui.GnssSnapshot
 import it.catastoitalia.app.ui.LocationStatus
@@ -57,6 +61,7 @@ import it.catastoitalia.map.MapBounds
 import it.catastoitalia.map.MapCamera
 import it.catastoitalia.map.MapGps
 import it.catastoitalia.map.MapPackage
+import it.catastoitalia.map.MapPhoto
 import it.catastoitalia.map.MapPoint
 import it.catastoitalia.map.downloadOfflineRoad
 import it.catastoitalia.map.roadDownloadArea
@@ -67,6 +72,7 @@ import it.catastoitalia.packages.InstalledGpsCatalog
 import it.catastoitalia.packages.InstalledMunicipality
 import it.catastoitalia.packages.OfflinePackages
 import it.catastoitalia.survey.SurveyParcel
+import it.catastoitalia.survey.SurveyStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -94,6 +100,7 @@ internal data class MapDisplay(
     val points: List<MapPoint> = emptyList(),
     val camera: MapCamera? = null,
     val roadFile: File? = null,
+    val inspectionPhotos: List<MapPhoto> = emptyList(),
 )
 
 private const val SEARCH_LIMIT = 80
@@ -104,6 +111,14 @@ private val ITALY_CAMERA = MapCamera(MapPoint(9.19, 45.46), 7.4)
 
 internal class CatastoViewModel(application: Application) : AndroidViewModel(application) {
     private val preferences = application.getSharedPreferences("catasto", Context.MODE_PRIVATE)
+    private val inspectionSession = ActiveInspectionSession(application)
+    private val inspectionArchive = SurveyStore(application)
+    private val inspectionTransition = InspectionParcelTransition()
+    private var inspectionTracking = false
+    private var inspectionMapVisible = false
+    private var inspectionOwnsLocation = false
+    private var inspectionOfferJob: Job? = null
+    private var inspectionCandidateId: String? = null
     private val termsStore = TermsAcceptanceStore(application)
     private val _termsAcceptance = MutableStateFlow(termsStore.readCurrent())
     val termsAcceptance = _termsAcceptance.asStateFlow()
@@ -118,6 +133,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             mapPreferences = readMapPreferences(),
             favorites = readFavorites(),
             attribution = CADASTRE_ATTRIBUTION,
+            activeInspection = inspectionSession.current,
         ),
     )
     private val _map = MutableStateFlow(MapDisplay(roadFile = localRoad()))
@@ -160,10 +176,23 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         nearbyBoundaries = ::surveyMapContext,
         needsConfirmation = ::confirmSurveyReference,
         message = ::message,
+        onInspectionParcelConfirmed = ::confirmActiveInspectionReference,
     )
 
     init {
-        viewModelScope.launch { survey.state.collect { value -> _screen.update { it.copy(survey = value) } } }
+        viewModelScope.launch {
+            survey.state.collect { value ->
+                val active = inspectionSession.current
+                if (active != null && _screen.value.survey.inspections.any { it.id == active.id } &&
+                    value.inspections.none { it.id == active.id }) endActiveInspection()
+                if (active != null && value.inspections.any { inspection ->
+                    inspection.id == active.id && inspection.parcels.none { it.id == active.entryId }
+                }) inspectionSession.confirmReference(active.id, null)
+                _screen.update { it.copy(survey = value) }
+                syncInspectionLocation()
+                updateActiveInspection()
+            }
+        }
         viewModelScope.launch {
             combine(packages.catalog, packages.installed, packages.gpsCatalogs, packages.jobs) { a, b, c, d ->
                 CatalogSnapshot(a, b, c, d)
@@ -422,8 +451,174 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         }
     }
 
+    fun startActiveInspection(id: String, hasPermission: Boolean) {
+        if (_screen.value.survey.inspections.none { it.id == id }) return
+        if (inspectionSession.current?.id != id || inspectionSession.current?.running != true) resetInspectionTransition()
+        inspectionSession.start(id, System.currentTimeMillis())
+        setInspectionTracking(hasPermission)
+    }
+
+    fun pauseActiveInspection() {
+        inspectionSession.pause(System.currentTimeMillis())
+        setInspectionTracking(false)
+    }
+
+    fun endActiveInspection() {
+        inspectionSession.end()
+        resetInspectionTransition()
+        setInspectionTracking(false)
+        closeInspectionPhoto()
+    }
+
+    fun setInspectionMapVisible(visible: Boolean) {
+        if (inspectionMapVisible == visible) return
+        inspectionMapVisible = visible
+        if (!visible) interruptInspectionTracking()
+        syncInspectionLocation()
+    }
+
+    fun setInspectionTracking(enabled: Boolean) {
+        inspectionTracking = enabled && inspectionSession.current?.running == true
+        if (!inspectionTracking) interruptInspectionTracking()
+        syncInspectionLocation()
+        updateActiveInspection()
+    }
+
+    private fun syncInspectionLocation() {
+        val needed = inspectionTracking && inspectionMapVisible
+        if (needed && !_screen.value.location.active) {
+            inspectionOwnsLocation = true
+            ensureGnssMonitoring()
+        } else if (!needed && inspectionOwnsLocation && refinementWindow == null && pendingSurveyAcquisition == null &&
+            _screen.value.survey.capturePrompt == null) {
+            inspectionOwnsLocation = false
+            stopLocation()
+        }
+    }
+
+    private fun updateActiveInspection() {
+        val active = inspectionSession.current
+            ?.takeIf { session -> _screen.value.survey.inspections.any { it.id == session.id } }
+            ?.copy(tracking = inspectionTracking)
+        _screen.update { screen ->
+            screen.copy(activeInspection = active, survey = screen.survey.copy(
+                activeInspectionId = active?.id, activeInspectionPaused = active != null && !active.running,
+            ))
+        }
+        val photos = inspectionArchive.inspections.value.firstOrNull { it.id == active?.id }
+            ?.photosInReportOrder().orEmpty().mapIndexedNotNull { index, photo ->
+                val fix = photo.shotFix ?: photo.operatorFix ?: return@mapIndexedNotNull null
+                MapPhoto(photo.id, index + 1, MapPoint(fix.longitude, fix.latitude), photo.shotFix == null)
+            }
+        _map.update { it.copy(inspectionPhotos = photos) }
+    }
+
+    private fun confirmActiveInspectionReference(inspectionId: String, entryId: String) {
+        if (inspectionSession.current?.id != inspectionId) return
+        inspectionSession.confirmReference(inspectionId, entryId)
+        dismissInspectionOffer()
+        updateActiveInspection()
+    }
+
+    fun useActiveInspectionParcel(parcel: ParcelInfo, origin: ParcelOrigin) {
+        val active = inspectionSession.current?.takeIf { it.running } ?: return
+        val existing = _screen.value.survey.inspections.firstOrNull { it.id == active.id }
+            ?.parcels?.firstOrNull { it.reference.parcel.id == parcel.id }
+        if (existing != null) {
+            confirmActiveInspectionReference(active.id, existing.id)
+            message("Mappale già presente. Riferimento del sopralluogo selezionato.")
+        } else survey.actions.onAddInspectionParcel(active.id, parcel, origin)
+    }
+
+    private fun considerInspectionParcel(assessment: PositionAssessment, candidates: List<ParcelInfo>) {
+        val active = inspectionSession.current?.takeIf { it.running && inspectionTracking && inspectionMapVisible } ?: return
+        val candidate = candidates.singleOrNull()?.takeIf {
+            assessment.status == Reliability.RELIABLE && !assessment.nearBoundary
+        }
+        if (inspectionCandidateId != candidate?.id) invalidateInspectionOffer()
+        inspectionCandidateId = candidate?.id
+        val confirmed = _screen.value.survey.inspections.firstOrNull { it.id == active.id }
+            ?.parcels?.firstOrNull { it.id == active.entryId }?.reference?.parcel?.id
+        if (!inspectionTransition.observe(candidate?.id, assessment.fix.elapsedMillis, confirmed) || candidate == null) return
+        inspectionOfferJob = viewModelScope.launch {
+            val reference = surveySnapshot(candidate, ParcelOrigin.GPS) ?: return@launch
+            val existing = inspectionArchive.findInspectionParcel(active.id, reference.parcel)
+            if (!reliableSelection(candidate.id) || !inspectionTracking || !inspectionMapVisible ||
+                inspectionSession.current?.takeIf { it.running }?.id != active.id ||
+                (existing != null && existing.id == inspectionSession.current?.entryId)) return@launch
+            val fix = reference.fix?.takeIf { it.assessment == PositionCertainty.RELIABLE.name } ?: return@launch
+            _screen.update { it.copy(inspectionOffer = InspectionParcelOffer(candidate, fix.display(), existing?.id, confirmed == null)) }
+            if (_screen.value.vibrateOnParcelChange) vibrate()
+        }
+    }
+
+    fun acceptInspectionOffer(takePhoto: Boolean) {
+        val offer = _screen.value.inspectionOffer ?: return
+        val active = inspectionSession.current?.takeIf(ActiveInspection::running) ?: return
+        dismissInspectionOffer()
+        viewModelScope.launch {
+            try {
+                val reference = surveySnapshot(offer.parcel, ParcelOrigin.GPS)
+                if (!reliableSelection(offer.parcel.id) || reference?.fix?.assessment != PositionCertainty.RELIABLE.name) {
+                    message("La posizione è cambiata. Seleziona il mappale sulla mappa o migliora la rilevazione GNSS.")
+                    return@launch
+                }
+                if (inspectionSession.current?.takeIf(ActiveInspection::running)?.id != active.id) return@launch
+                val entry = inspectionArchive.attachOrReuseEntry(active.id, reference.parcel, reference.origin, reference.fix, reference.recordedAt)
+                if (inspectionSession.current?.takeIf(ActiveInspection::running)?.id != active.id) return@launch
+                confirmActiveInspectionReference(active.id, entry.id)
+                if (takePhoto) survey.actions.onPrepareCapture(CaptureStart(inspectionId = active.id, inspectionParcelId = entry.id))
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                message("Impossibile aggiungere il mappale al sopralluogo.")
+            }
+        }
+    }
+
+    fun dismissInspectionOffer() = invalidateInspectionOffer()
+
+    private fun invalidateInspectionOffer() {
+        inspectionOfferJob?.cancel()
+        inspectionOfferJob = null
+        if (_screen.value.inspectionOffer != null) _screen.update { it.copy(inspectionOffer = null) }
+    }
+
+    private fun interruptInspectionTracking() {
+        inspectionCandidateId = null
+        invalidateInspectionOffer()
+        inspectionTransition.observe(null, 0, null)
+    }
+
+    private fun resetInspectionTransition() {
+        interruptInspectionTracking()
+        inspectionTransition.restart()
+    }
+
+    fun showInspectionPhotos(ids: List<String>) {
+        _screen.update { it.copy(inspectionPhotoIds = ids) }
+    }
+
+    fun closeInspectionPhoto() = showInspectionPhotos(emptyList())
+
+    fun showArchivedInspectionParcel(entry: InspectionParcelInfo) {
+        val info = entry.reference.parcel
+        val geometry = entry.geometryGeoJson
+        val lon = info.longitude
+        val lat = info.latitude
+        if (geometry == null || lon == null || lat == null) {
+            selectParcel(info)
+            return
+        }
+        closeParcel()
+        followLocation = false
+        _map.update { it.copy(selection = geometry) }
+        move(Coordinate(lon, lat), 18.0)
+    }
+
     fun setLocationEnabled(value: Boolean) {
         if (value) {
+            inspectionOwnsLocation = false
             followLocation = true
             if (_screen.value.location.active && pendingGpsJump) return
             val fix = lastGps?.takeIf(::isFresh)
@@ -435,12 +630,17 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 _screen.update { it.copy(location = LocationStatus(active = true, signal = GpsSignal.SEARCHING)) }
             }
         } else {
-            followLocation = false
-            lastReliable = null
-            pendingSurveyAcquisition = null
-            resetLocation()
-            _screen.update { it.copy(location = LocationStatus()) }
+            setInspectionTracking(false)
+            stopLocation()
         }
+    }
+
+    private fun stopLocation() {
+        followLocation = false
+        lastReliable = null
+        pendingSurveyAcquisition = null
+        resetLocation()
+        _screen.update { it.copy(location = LocationStatus()) }
     }
 
     fun startSurveyAcquisition(duration: GnssDuration = GnssDuration.RAPID) {
@@ -448,11 +648,16 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             startRefinement(duration)
         } else {
             pendingSurveyAcquisition = duration
-            startGnssMonitoring()
+            ensureGnssMonitoring()
         }
     }
 
     fun startGnssMonitoring() {
+        inspectionOwnsLocation = false
+        ensureGnssMonitoring()
+    }
+
+    private fun ensureGnssMonitoring() {
         if (!_screen.value.location.active) {
             _screen.update { it.copy(location = LocationStatus(active = true, signal = GpsSignal.SEARCHING)) }
         }
@@ -511,6 +716,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         when (gpsFixFilter.evaluate(fix, time)) {
             GpsFixFilter.Decision.IGNORE -> return
             GpsFixFilter.Decision.UNCONFIRMED_JUMP -> {
+                interruptInspectionTracking()
                 pendingGpsJump = true
                 pendingReliable = null
                 refinedSurveyFix = null
@@ -546,6 +752,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
     }
 
     private fun resetLocation() {
+        interruptInspectionTracking()
         gpsJob?.cancel()
         gpsJob = null
         gpsTimeout?.cancel()
@@ -571,6 +778,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             refinedSurveyFix = null
             pendingGpsJump = false
             pendingReliable = null
+            interruptInspectionTracking()
             clearPositionAssessment()
             _map.update { it.copy(gps = null) }
         }
@@ -721,6 +929,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
                 if (refinementWindow === window) {
                     refinementWindow = null
                     _screen.update { it.copy(location = it.location.copy(resampleProgress = null, acquisition = null)) }
+                    syncInspectionLocation()
                 }
             }
         }
@@ -878,6 +1087,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
             ))
         }
         updateReliableTransition(assessment)
+        considerInspectionParcel(assessment, candidates)
     }
 
     private fun updateReliableTransition(assessment: PositionAssessment) {
@@ -893,7 +1103,7 @@ internal class CatastoViewModel(application: Application) : AndroidViewModel(app
         }
         val previous = lastReliable
         lastReliable = current
-        if (previous != null && previous != current &&
+        if (!inspectionTracking && previous != null && previous != current &&
             (previous.key.version == current.key.version || previous.reference != current.reference ||
                 previous.key.municipalityCode != current.key.municipalityCode)
         ) {

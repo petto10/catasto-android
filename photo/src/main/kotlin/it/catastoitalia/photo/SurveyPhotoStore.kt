@@ -38,6 +38,15 @@ data class PhotoStamp(
     val zone: String? = null,
     val captureCompletedAtMillis: Long = System.currentTimeMillis(),
     val isParcelPoint: Boolean = false,
+    val showOperatorPosition: Boolean = false,
+    val operatorPosition: PhotoOperatorPosition? = null,
+)
+
+data class PhotoOperatorPosition(
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMetres: Double?,
+    val boundaryAssessment: String?,
 )
 
 class SurveyPhotoFileProvider : FileProvider()
@@ -91,7 +100,9 @@ class SurveyPhotoStore(context: Context) {
             } finally {
                 pending.delete()
             }
-            val coordinates = exif.latLong
+            val coordinates = exif.latLong?.takeIf { (latitude, longitude) ->
+                latitude in -90.0..90.0 && longitude in -180.0..180.0
+            }
             val accuracy = exif.getAttributeDouble(ExifInterface.TAG_GPS_H_POSITIONING_ERROR, Double.NaN)
                 .takeIf { it.isFinite() && it >= 0.0 && coordinates != null }
             PhotoArtifact(original, stamped, capturedAt, coordinates?.get(0), coordinates?.get(1), accuracy)

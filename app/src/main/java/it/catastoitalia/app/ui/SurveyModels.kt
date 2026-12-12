@@ -1,5 +1,6 @@
 package it.catastoitalia.app.ui
 
+import it.catastoitalia.report.ReportPhotoLayout
 import it.catastoitalia.survey.InspectionCategory
 import it.catastoitalia.survey.OperatorProfile
 import it.catastoitalia.survey.defaultInspectionCategories
@@ -47,17 +48,39 @@ data class InspectionDraft(
     val date: LocalDate = LocalDate.now(),
     val notes: String = "",
     val category: InspectionCategory? = null,
+    val suggestedInterventions: String = "",
 )
 
-data class InspectionParcelInfo(val id: String, val reference: RecordedParcel)
+data class InspectionParcelInfo(
+    val id: String,
+    val reference: RecordedParcel,
+    val geometryGeoJson: String? = null,
+    val notes: String = "",
+)
 
 data class InspectionPhotoInfo(
     val id: String,
     val capturedAtMillis: Long,
-    val reference: RecordedParcel,
+    val reference: RecordedParcel?,
     val notes: String = "",
     val thumbnailPath: String? = null,
     val captureFix: RecordedFix? = null,
+    val operatorFix: RecordedFix? = null,
+    val description: String = "",
+    val sortOrder: Long = 0,
+    val associationCorrections: List<PhotoCorrectionInfo> = emptyList(),
+    val originalPath: String? = null,
+    val stampedPath: String? = null,
+    val currentParcel: ParcelInfo? = null,
+    val inspectionParcelId: String? = null,
+    val lockedFix: RecordedFix? = reference?.fix,
+)
+
+data class PhotoCorrectionInfo(
+    val id: String,
+    val previousParcel: ParcelInfo?,
+    val newParcel: ParcelInfo,
+    val changedAtMillis: Long,
 )
 
 data class InspectionInfo(
@@ -158,6 +181,7 @@ data class ReportOptions(
     val office: String = "",
     val logo: ReportLogo = ReportLogo.Default,
     val format: ReportFormat = ReportFormat.PDF,
+    val photoLayout: ReportPhotoLayout = ReportPhotoLayout.ONE_PER_ROW,
 )
 
 data class ReportConsentPrompt(
@@ -175,6 +199,7 @@ data class SurveyState(
     val capturePrompt: CapturePrompt? = null,
     val captureInProgress: Boolean = false,
     val lockedReference: RecordedParcel? = null,
+    val lockedOperatorFix: RecordedFix? = null,
     val canFinalizeInterruptedCapture: Boolean = false,
     val reportDefaults: ReportDefaults = ReportDefaults(),
     val reportLogo: ReportLogoInfo? = null,
@@ -186,6 +211,8 @@ data class SurveyState(
     val offerOperatorSetup: Boolean = false,
     val inspectionCategories: List<InspectionCategory> = defaultInspectionCategories,
     val inspectionZip: InspectionZipState = InspectionZipState(),
+    val activeInspectionId: String? = null,
+    val activeInspectionPaused: Boolean = false,
 )
 
 data class SurveyActions(
@@ -204,6 +231,9 @@ data class SurveyActions(
     val onFinalizeInterruptedCapture: () -> Unit = {},
     val onCancelInterruptedCapture: () -> Unit = onCancelCapture,
     val onEditPhoto: (String, String, String) -> Unit = { _, _, _ -> },
+    val onSetPhotoDescription: (String, String) -> Unit = { _, _ -> },
+    val onReorderPhotos: (String, String?, List<String>) -> Unit = { _, _, _ -> },
+    val onReassociatePhoto: (String, String, String) -> Unit = { _, _, _ -> },
     val onDeletePhoto: (String, String) -> Unit = { _, _ -> },
     val onSharePhoto: (String, String) -> Unit = { _, _ -> },
     val onShareOriginalPhoto: (String) -> Unit = {},
@@ -221,4 +251,9 @@ data class SurveyActions(
     val onPrepareInspectionZip: (String, Set<InspectionZipPart>) -> Unit = { _, _ -> },
     val onSendInspectionZip: (String, Boolean) -> Unit = { _, _ -> },
     val onDismissInspectionZip: (String) -> Unit = {},
+    val onStartActiveInspection: (String) -> Unit = {},
+    val onPauseActiveInspection: () -> Unit = {},
+    val onEndActiveInspection: () -> Unit = {},
+    val onShowInspectionParcel: (InspectionParcelInfo) -> Unit = {},
+    val onSetInspectionParcelNotes: (String, String, String) -> Unit = { _, _, _ -> },
 )

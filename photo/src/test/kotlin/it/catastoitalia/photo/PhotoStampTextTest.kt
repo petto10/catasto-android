@@ -61,4 +61,22 @@ class PhotoStampTextTest {
         assertTrue(manual.contains("Precisione GPS non disponibile"))
         assertFalse(manual.any { it.startsWith("Rilievo") || it.contains("±") })
     }
+
+    @Test
+    fun identifiesOriginalAndOperatorPositionsAndDoesNotInventMissingCoordinates() {
+        val stamp = PhotoStamp(
+            municipality = "Bizzarone", province = "CO", section = null, sheet = "4", parcel = "1",
+            longitude = 8.90, latitude = 45.80, accuracyMetres = 4.0, captureStartedAtMillis = capturedAt,
+            showOperatorPosition = true,
+            operatorPosition = PhotoOperatorPosition(45.81, 8.91, null, "AMBIGUOUS"),
+        )
+        val lines = stampLines(stamp, capturedAt)
+        assertTrue(lines.contains("Rilievo originario · 45.800000° N · 8.900000° E"))
+        assertTrue(lines.contains("GPS operatore prima dello scatto"))
+        assertTrue(lines.contains("45.810000° N · 8.910000° E · precisione non disponibile"))
+        assertTrue(lines.contains("Compatibilità catastale incerta"))
+        val missing = stampLines(stamp.copy(operatorPosition = null), capturedAt)
+        assertTrue(missing.contains("GPS operatore prima dello scatto · non disponibile"))
+        assertFalse(missing.any { "45.810000" in it })
+    }
 }

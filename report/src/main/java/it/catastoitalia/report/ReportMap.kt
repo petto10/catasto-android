@@ -14,22 +14,39 @@ import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.pow
 
-internal const val MAP_BLOCK_HEIGHT = 248f
+internal const val MAP_BLOCK_HEIGHT = 260f
 private const val MAP_HEIGHT = 220f
+private val parcelMapFill = Color.rgb(138, 202, 165)
+private val exifPin = Color.rgb(155, 44, 37)
+private val estimatedPin = Color.rgb(133, 87, 11)
 
 /** Local cartographic extract reused by editable reports and survey archives. */
 object ReportCartography {
-    fun writePng(output: OutputStream, parcel: ReportParcel, includeGps: Boolean) {
-        bitmap(parcel, includeGps).let { image ->
-            try {
-                check(image.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Scrittura dell’estratto non riuscita." }
-            } finally {
-                image.recycle()
-            }
+    fun writePng(output: OutputStream, parcel: ReportParcel, includeGps: Boolean, firstPhotoNumber: Int = 1) {
+        writeMap(output, bitmap(parcel, includeGps, parcel.photos.numbered(firstPhotoNumber).takeIf { includeGps }.orEmpty()))
+    }
+
+    fun writeOverviewPng(output: OutputStream, parcels: List<ReportParcel>) {
+        writeMap(output, overviewBitmap(parcels))
+    }
+
+    private fun writeMap(output: OutputStream, image: Bitmap) {
+        try {
+            check(image.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Scrittura dell’estratto non riuscita." }
+        } finally {
+            image.recycle()
         }
     }
 
-    internal fun bitmap(parcel: ReportParcel, includeGps: Boolean): Bitmap =
+    internal fun bitmap(
+        parcel: ReportParcel,
+        includeGps: Boolean,
+        photos: List<NumberedReportPhoto> = emptyList(),
+    ): Bitmap = mapBitmap { drawReportMap(parcel, parcel.gps.takeIf { includeGps }, 0f, photos) }
+
+    internal fun overviewBitmap(parcels: List<ReportParcel>): Bitmap = mapBitmap { drawReportOverview(parcels, 0f) }
+
+    private fun mapBitmap(draw: Canvas.() -> Unit): Bitmap =
         Bitmap.createBitmap((CONTENT_WIDTH * 2).toInt(), ((MAP_BLOCK_HEIGHT + 12) * 2).toInt(), Bitmap.Config.ARGB_8888)
             .apply {
                 try {
@@ -37,7 +54,7 @@ object ReportCartography {
                         drawColor(Ink.paper)
                         scale(2f, 2f)
                         translate(-MARGIN, 0f)
-                        drawReportMap(parcel, parcel.gps.takeIf { includeGps }, 0f)
+                        draw()
                         putText(CADASTRAL_CREDIT, MARGIN, MAP_BLOCK_HEIGHT, CONTENT_WIDTH, 8f, Ink.muted)
                     }
                 } catch (error: Exception) {
@@ -47,7 +64,12 @@ object ReportCartography {
             }
 }
 
-internal fun Canvas.drawReportMap(item: ReportParcel, gps: ReportGps?, top: Float) {
+internal fun Canvas.drawReportMap(
+    item: ReportParcel,
+    gps: ReportGps?,
+    top: Float,
+    photos: List<NumberedReportPhoto> = emptyList(),
+) {
     val frame = RectF(MARGIN, top, PAGE_WIDTH - MARGIN, top + MAP_HEIGHT)
     card(frame, Ink.mapGround)
     val vertices = item.parcel.geometry.flatMap(Polygon::shell)
@@ -62,12 +84,14 @@ internal fun Canvas.drawReportMap(item: ReportParcel, gps: ReportGps?, top: Floa
     val gpsPoint = gps?.coordinate?.let(coordinates::get)
     val includeGps = gpsPoint != null && bounds.near(gpsPoint)
     if (includeGps) bounds.include(requireNotNull(gpsPoint))
+    val photoPoints = photos.mapNotNull { photo -> photo.location?.let { photo.number to it } }
+    photoPoints.forEach { (_, location) -> bounds.include(coordinates.get(location.coordinate)) }
     val map = MapProjection(frame, bounds, coordinates)
     val state = save()
     clipRect(RectF(frame).apply { inset(0.9f, 0.9f) })
     val contextLine = stroke(Color.rgb(118, 144, 128), 0.6f)
     item.nearbyBoundaries.forEach { polygon -> drawPath(map.path(polygon), contextLine) }
-    val selectionFill = fill(Color.rgb(138, 202, 165))
+    val selectionFill = fill(parcelMapFill)
     val selectionOutline = stroke(Ink.deep, 1.7f)
     item.parcel.geometry.forEach { polygon ->
         val outline = map.path(polygon)
@@ -84,6 +108,10 @@ internal fun Canvas.drawReportMap(item: ReportParcel, gps: ReportGps?, top: Floa
         drawCircle(point.x, point.y, 3.8f, fill(Ink.paper))
         drawCircle(point.x, point.y, 2.8f, fill(Ink.blue))
     }
+    drawNumberedPoints(frame, photoPoints.map { (number, location) ->
+        val color = if (location.source == PhotoLocationSource.EXIF) exifPin else estimatedPin
+        MapLabel(number, map.projected(coordinates.get(location.coordinate)), color)
+    })
     restoreToCount(state)
     drawNorth(frame.right - 28, frame.top + 10)
     drawScale(frame.left + 12, frame.bottom - 12, map.unitsPerMetre)
@@ -103,6 +131,72 @@ internal fun Canvas.drawReportMap(item: ReportParcel, gps: ReportGps?, top: Floa
             else -> "GPS e precisione stimata"
         }
         putText(text, frame.right - 123, frame.bottom + 9, 123f, 8.5f, Ink.muted)
+    }
+    if (photos.isNotEmpty()) {
+        val omitted = photos.size - photoPoints.size
+        val missing = if (omitted == 0) "" else " · ${reportNumber(omitted.toDouble(), 0)} senza coordinate di scatto"
+        putText("Foto numerate: rosso GPS EXIF · ocra GNSS approssimativo$missing",
+            frame.left, frame.bottom + 24, frame.width(), 8.5f, Ink.muted)
+    }
+}
+
+internal fun Canvas.drawReportOverview(parcels: List<ReportParcel>, top: Float) {
+    val frame = RectF(MARGIN, top, PAGE_WIDTH - MARGIN, top + MAP_HEIGHT)
+    card(frame, Ink.mapGround)
+    val outlines = parcels.withIndex().filter { (_, item) -> item.parcel.geometry.any { it.shell.isNotEmpty() } }
+    if (outlines.isEmpty()) {
+        putText("Geometrie catastali non disponibili.", frame.left + 15, top + 18, frame.width() - 30, 11f)
+        return
+    }
+    val coordinates = LocalMapCoordinates(outlines.first().value.parcel.coordinate)
+    val vertices = outlines.flatMap { (_, item) -> item.parcel.geometry.flatMap(Polygon::shell) }.map(coordinates::get)
+    val map = MapProjection(frame, PointBounds(vertices), coordinates)
+    val state = save()
+    clipRect(RectF(frame).apply { inset(0.9f, 0.9f) })
+    val highlight = fill(parcelMapFill)
+    val border = stroke(Ink.deep, 1.4f)
+    for ((_, item) in outlines) {
+        item.parcel.geometry.forEach { geometry ->
+            val path = map.path(geometry)
+            drawPath(path, highlight)
+            drawPath(path, border)
+        }
+    }
+    drawNumberedPoints(frame, outlines.map { (index, item) ->
+        MapLabel(index + 1, map.projected(coordinates.get(item.parcel.coordinate)), Ink.deep)
+    })
+    restoreToCount(state)
+    drawNorth(frame.right - 28, frame.top + 10)
+    drawScale(frame.left + 12, frame.bottom - 12, map.unitsPerMetre)
+    val missing = parcels.size - outlines.size
+    val legend = if (missing == 0) "Numeri corrispondenti all’elenco dei mappali"
+        else "Numeri corrispondenti all’elenco dei mappali · $missing senza geometria"
+    putText(legend, frame.left, frame.bottom + 9, frame.width(), 8.5f, Ink.muted)
+}
+
+private data class MapLabel(val number: Int, val point: PointF, val color: Int)
+
+private fun Canvas.drawNumberedPoints(frame: RectF, points: List<MapLabel>) {
+    val occupied = mutableListOf<RectF>()
+    val anchors = listOf(1 to -1, -1 to -1, 1 to 1, -1 to 1, 0 to -1, 0 to 1, -1 to 0, 1 to 0)
+    for ((number, point, color) in points) {
+        val label = number.toString()
+        val labelWidth = (7 + label.length * 5).toFloat()
+        val offset = sequenceOf(9f, 18f, 30f, 45f, 63f, 82f).flatMap { delta ->
+            anchors.asSequence().map { (dx, dy) ->
+                val left = (point.x + dx * (delta + labelWidth / 2) - labelWidth / 2)
+                    .coerceIn(frame.left + 4, frame.right - labelWidth - 4)
+                val top = (point.y + dy * (delta + 7) - 7).coerceIn(frame.top + 4, frame.bottom - 18)
+                RectF(left, top, left + labelWidth, top + 14)
+            }
+        }
+        val labelBox = offset.firstOrNull { candidate -> occupied.none { RectF.intersects(candidate, it) } } ?: offset.first()
+        occupied += RectF(labelBox).apply { inset(-2f, -2f) }
+        drawLine(point.x, point.y, labelBox.centerX(), labelBox.centerY(), stroke(color, 0.7f))
+        drawCircle(point.x, point.y, 3.2f, fill(Ink.paper))
+        drawCircle(point.x, point.y, 2.2f, fill(color))
+        drawRoundRect(labelBox, 3f, 3f, fill(color))
+        putText(label, labelBox.left + 3.5f, labelBox.top + 1.5f, labelBox.width() - 5f, 8f, Ink.paper, bold = true)
     }
 }
 

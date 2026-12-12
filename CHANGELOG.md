@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.0-beta.1
+
+Application ID `it.catastoitalia.app`, version code 6.
+
+- Sopralluogo attivo con contatore, pausa e ripresa. L’app può proporre la conferma di un nuovo mappale quando registra letture GNSS compatibili e sufficientemente stabili.
+- Il rilievo fotografico distingue il riferimento catastale bloccato, la posizione registrata dall’app e le coordinate eventualmente fornite dalla fotocamera. Le fotografie storiche conservano i dati con cui erano state archiviate.
+- Le foto dei sopralluoghi possono avere una descrizione e un ordine. Le rettifiche del riferimento catastale sono registrate separatamente dall’associazione originaria.
+- Archivio con gallerie per mappale, punti fotografici selezionabili sulla mappa e ZIP organizzati per comune, foglio e particella.
+- Relazioni PDF e Word con inquadramento complessivo, estratti per mappale, fotografie numerate e scelta tra una o due foto per riga o foto a pagina intera.
+- La verifica di aggiornamento parte dal codice esatto della beta 0.3 pubblicata e controlla la conservazione offline dell’archivio, delle mappe e delle preferenze. Il controllo aggiornamenti della 0.3 riconosce i metadati della nuova pre-release.
+
 ## v0.3.0-beta.1
 
 Prima beta di Catasto Italia. Application ID `it.catastoitalia.app`, version code 5.

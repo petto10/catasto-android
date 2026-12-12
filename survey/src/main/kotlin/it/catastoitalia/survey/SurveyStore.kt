@@ -42,13 +42,28 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
         inspectionId: String? = null,
         createdAtMillis: Long = System.currentTimeMillis(),
     ): SurveyEntry {
-        val id = newId()
-        val (_, archive) = storage.mutate {
+        val (id, archive) = storage.mutate {
             validateSelection(parcel, origin, fix)
-            insertEntry(id, parcel, origin, fix, title, notes, createdAtMillis)
-            if (inspectionId != null) link(inspectionId, id)
+            val existing = inspectionId?.let { findInspectionEntry(it, parcel) }
+            existing ?: newId().also { id ->
+                insertEntry(id, parcel, origin, fix, title, notes, createdAtMillis)
+                if (inspectionId != null) link(inspectionId, id)
+            }
         }
         return archive.entries.first { it.id == id }
+    }
+
+    suspend fun attachOrReuseEntry(
+        inspectionId: String,
+        parcel: SurveyParcel,
+        origin: SurveyOrigin,
+        fix: SurveyFix?,
+        createdAtMillis: Long = System.currentTimeMillis(),
+    ): SurveyEntry = saveEntry(parcel, origin, fix, inspectionId = inspectionId, createdAtMillis = createdAtMillis)
+
+    suspend fun findInspectionParcel(inspectionId: String, parcel: SurveyParcel): SurveyEntry? = storage.read {
+        val id = findInspectionEntry(inspectionId, parcel) ?: return@read null
+        readArchive().inspections.firstOrNull { it.id == inspectionId }?.entries?.firstOrNull { it.id == id }
     }
 
     suspend fun updateEntry(id: String, title: String, notes: String) {
@@ -75,6 +90,7 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
         notes: String,
         category: InspectionCategory? = null,
         operator: OperatorProfile? = null,
+        suggestedInterventions: String = "",
     ): SurveyInspection {
         require(title.isNotBlank()) { "Inserisci il titolo del sopralluogo." }
         val id = newId()
@@ -84,26 +100,30 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
                 "notes" to notes, "created_at" to System.currentTimeMillis(),
                 "operator_profile" to operator?.takeUnless(OperatorProfile::isBlank)?.let(::encodeOperatorProfile),
                 "category_id" to category?.id, "category_name" to category?.name,
+                "suggested_interventions" to suggestedInterventions,
             ))
         }
         return archive.inspections.first { it.id == id }
     }
 
     suspend fun updateInspection(id: String, title: String, description: String, dateMillis: Long, notes: String) =
-        updateInspection(id, title, description, dateMillis, notes, replaceCategory = false, category = null)
+        updateInspection(id, title, description, dateMillis, notes, replaceCategory = false, category = null, suggestedInterventions = null)
 
     suspend fun updateInspection(
         id: String, title: String, description: String, dateMillis: Long, notes: String, category: InspectionCategory?,
-    ) = updateInspection(id, title, description, dateMillis, notes, replaceCategory = true, category = category)
+        suggestedInterventions: String? = null,
+    ) = updateInspection(id, title, description, dateMillis, notes, replaceCategory = true,
+        category = category, suggestedInterventions = suggestedInterventions)
 
     private suspend fun updateInspection(
         id: String, title: String, description: String, dateMillis: Long, notes: String,
-        replaceCategory: Boolean, category: InspectionCategory?,
+        replaceCategory: Boolean, category: InspectionCategory?, suggestedInterventions: String?,
     ) {
         require(title.isNotBlank()) { "Inserisci il titolo del sopralluogo." }
         storage.mutate {
             val fields = rowOf("title" to title.trim(), "description" to description, "date" to dateMillis, "notes" to notes)
             if (replaceCategory) fields.putAll(rowOf("category_id" to category?.id, "category_name" to category?.name))
+            if (suggestedInterventions != null) fields.put("suggested_interventions", suggestedInterventions)
             val updated = update("inspections", fields, "id = ?", arrayOf(id))
             check(updated == 1) { "Sopralluogo non trovato." }
         }
@@ -124,6 +144,14 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
         storage.mutate { link(inspectionId, entryId) }
     }
 
+    suspend fun updateInspectionParcelNotes(inspectionId: String, entryId: String, notes: String) {
+        storage.mutate {
+            val updated = update("inspection_entries", rowOf("notes" to notes), "inspection_id = ? AND entry_id = ?",
+                arrayOf(inspectionId, entryId))
+            check(updated == 1) { "Particella associata al sopralluogo non trovata." }
+        }
+    }
+
     suspend fun unlinkEntry(inspectionId: String, entryId: String) {
         storage.mutate { delete("inspection_entries", "inspection_id = ? AND entry_id = ?", arrayOf(inspectionId, entryId)) }
     }
@@ -131,7 +159,9 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
     suspend fun moveEntry(entryId: String, fromInspectionId: String, toInspectionId: String) {
         if (fromInspectionId == toInspectionId) return
         storage.mutate {
-            link(toInspectionId, entryId)
+            val notes = rows("SELECT notes FROM inspection_entries WHERE inspection_id = ? AND entry_id = ?",
+                arrayOf(fromInspectionId, entryId)) { it.text("notes") }.singleOrNull().orEmpty()
+            link(toInspectionId, entryId, notes)
             delete("inspection_entries", "inspection_id = ? AND entry_id = ?", arrayOf(fromInspectionId, entryId))
         }
     }
@@ -142,7 +172,8 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
         fix: SurveyFix? = null,
         entryId: String? = null,
         inspectionId: String? = null,
-    ): PendingCapture = prepareCapture(parcel, origin, fix, entryId, inspectionId, reuseEntry = true)
+        operatorFix: SurveyFix? = null,
+    ): PendingCapture = prepareCapture(parcel, origin, fix, entryId, inspectionId, reuseEntry = true, operatorFix = operatorFix)
 
     /** A new survey records its own fix even when this cadastral feature was already archived. */
     suspend fun prepareNewCapture(
@@ -150,7 +181,8 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
         origin: SurveyOrigin,
         fix: SurveyFix?,
         inspectionId: String?,
-    ): PendingCapture = prepareCapture(parcel, origin, fix, null, inspectionId, reuseEntry = false)
+        operatorFix: SurveyFix? = null,
+    ): PendingCapture = prepareCapture(parcel, origin, fix, null, inspectionId, reuseEntry = false, operatorFix = operatorFix)
 
     private suspend fun prepareCapture(
         parcel: SurveyParcel?,
@@ -159,29 +191,36 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
         entryId: String?,
         inspectionId: String?,
         reuseEntry: Boolean,
+        operatorFix: SurveyFix?,
     ): PendingCapture {
         val id = newId()
         val (capture, _) = storage.mutate(archiveChanged = false) {
             check(readPending() == null) { "Concludi o annulla la foto in corso." }
-            val stored = entryId?.let { selected ->
-                rows("SELECT parcel FROM entries WHERE id = ?", arrayOf(selected)) { it.parcel() }.singleOrNull()
-                    ?: error("Particella salvata non trovata.")
+            val linkedEntry = entryId ?: parcel?.let { selected ->
+                inspectionId?.let { findInspectionEntry(it, selected) }
+                    ?: selected.takeIf { reuseEntry }?.let { findEntry(it, inspectionId) }
             }
-            require(parcel == null || stored == null || parcel.sameFeature(stored)) { "Riferimento catastale cambiato." }
-            val frozen = stored ?: parcel
-            require(frozen != null || inspectionId != null) { "Seleziona una particella o un sopralluogo per la foto." }
-            validateSelection(frozen, origin, fix)
-            val linkedEntry = entryId ?: frozen?.takeIf { reuseEntry }?.let { findEntry(it, inspectionId) }
-            val capture = PendingCapture(id, originalPath(id), stampedPath(id), frozen, origin, fix,
-                linkedEntry, inspectionId, System.currentTimeMillis())
+            val stored = linkedEntry?.let { selected ->
+                rows("SELECT parcel, origin, selection_fix FROM entries WHERE id = ?", arrayOf(selected)) {
+                    EntrySnapshot(requireNotNull(it.parcel()), it.origin(), it.fix("selection_fix"))
+                }.singleOrNull() ?: error("Particella salvata non trovata.")
+            }
+            require(parcel == null || stored == null || parcel.sameCadastralFeature(stored.parcel)) { "Riferimento catastale cambiato." }
+            val frozenParcel = stored?.parcel ?: parcel
+            val frozenOrigin = stored?.origin ?: origin
+            val frozenFix = if (stored == null) fix else stored.fix
+            require(frozenParcel != null || inspectionId != null) { "Seleziona una particella o un sopralluogo per la foto." }
+            validateSelection(frozenParcel, frozenOrigin, frozenFix)
+            val capture = PendingCapture(id, originalPath(id), stampedPath(id), frozenParcel, frozenOrigin, frozenFix,
+                linkedEntry, inspectionId, System.currentTimeMillis(), operatorFix)
             val directory = storage.mediaDirectory(id)
             check(directory.mkdirs() || directory.isDirectory) { "Impossibile preparare la cartella della foto." }
             try {
                 insertOrThrow("pending_capture", null, rowOf(
                     "slot" to 1, "id" to id, "original_path" to capture.originalRelativePath,
-                    "stamped_path" to capture.stampedRelativePath, "parcel" to frozen?.encode(), "origin" to origin.name,
-                    "selection_fix" to fix?.encode(), "entry_id" to linkedEntry, "inspection_id" to inspectionId,
-                    "started_at" to capture.startedAtMillis,
+                    "stamped_path" to capture.stampedRelativePath, "parcel" to capture.parcel?.encode(), "origin" to capture.origin.name,
+                    "selection_fix" to capture.selectionFix?.encode(), "entry_id" to linkedEntry, "inspection_id" to inspectionId,
+                    "started_at" to capture.startedAtMillis, "operator_fix" to operatorFix?.encode(),
                 ))
             } catch (error: Exception) {
                 directory.deleteRecursively()
@@ -214,20 +253,23 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
             verifyPhoto(original)
             verifyPhoto(stamped)
             val entryId = capture.entryId ?: capture.parcel?.let { parcel ->
-                newId().also { id ->
+                capture.inspectionId?.let { findInspectionEntry(it, parcel) } ?: newId().also { id ->
                     insertEntry(id, parcel, capture.origin, capture.selectionFix, title = "", notes = "", createdAtMillis = capturedAtMillis)
                 }
             }
             if (entryId != null && capture.inspectionId != null) link(capture.inspectionId, entryId)
+            val sortOrder = nextPhotoOrder(capture.inspectionId, entryId)
             insertOrThrow("photos", null, rowOf(
                 "id" to capture.id, "original_path" to capture.originalRelativePath, "stamped_path" to capture.stampedRelativePath,
                 "captured_at" to capturedAtMillis, "notes" to notes, "parcel" to capture.parcel?.encode(), "origin" to capture.origin.name,
                 "selection_fix" to capture.selectionFix?.encode(), "shot_fix" to shotFix?.encode(), "entry_id" to entryId,
-                "inspection_id" to capture.inspectionId,
+                "inspection_id" to capture.inspectionId, "operator_fix" to capture.operatorFix?.encode(),
+                "sort_order" to sortOrder,
             ))
             delete("pending_capture", "id = ?", arrayOf(captureId))
             SurveyPhoto(capture.id, capture.originalRelativePath, capture.stampedRelativePath, capturedAtMillis, notes,
-                capture.parcel, capture.origin, capture.selectionFix, shotFix, entryId, capture.inspectionId)
+                capture.parcel, capture.origin, capture.selectionFix, shotFix, entryId, capture.inspectionId,
+                operatorFix = capture.operatorFix, sortOrder = sortOrder)
         }
         return photo
     }
@@ -243,6 +285,50 @@ class SurveyStore internal constructor(private val storage: SurveyStorage) {
         storage.mutate {
             val updated = update("photos", rowOf("notes" to notes), "id = ?", arrayOf(id))
             check(updated == 1) { "Foto non trovata." }
+        }
+    }
+
+    suspend fun updatePhotoDescription(id: String, description: String) {
+        storage.mutate {
+            val updated = update("photos", rowOf("description" to description), "id = ?", arrayOf(id))
+            check(updated == 1) { "Foto non trovata." }
+        }
+    }
+
+    suspend fun reorderPhotos(inspectionId: String, entryId: String?, orderedPhotoIds: List<String>) {
+        storage.mutate {
+            if (entryId == null) {
+                check(rows("SELECT id FROM inspections WHERE id = ?", arrayOf(inspectionId)) { it.text("id") }.isNotEmpty())
+            } else requireNotNull(inspectionParcel(inspectionId, entryId)) { "Particella associata al sopralluogo non trovata." }
+            val photoIds = photoGroup(inspectionId, entryId).map { it.first }.toSet()
+            require(orderedPhotoIds.size == photoIds.size && orderedPhotoIds.toSet() == photoIds) {
+                "L’elenco delle foto è cambiato. Aggiorna l’ordine."
+            }
+            for ((order, id) in orderedPhotoIds.withIndex()) {
+                update("photos", rowOf("sort_order" to order), "id = ?", arrayOf(id))
+            }
+        }
+    }
+
+    suspend fun reassociatePhoto(photoId: String, inspectionId: String, targetEntryId: String) {
+        storage.mutate {
+            val target = requireNotNull(inspectionParcel(inspectionId, targetEntryId)) {
+                "Seleziona un mappale dello stesso sopralluogo."
+            }
+            val photo = rows("""
+                SELECT photos.* FROM photos WHERE id = ? AND (inspection_id = ? OR
+                    (inspection_id IS NULL AND entry_id IN (SELECT entry_id FROM inspection_entries WHERE inspection_id = ?)))
+            """.trimIndent(), arrayOf(photoId, inspectionId, inspectionId)) {
+                PhotoAssociation(it.nullableText("entry_id"), it.parcel(),
+                    it.nullableText("association_corrections")?.let(::decodeCorrections).orEmpty())
+            }.singleOrNull() ?: error("Foto associata al sopralluogo non trovata.")
+            if (photo.entryId == targetEntryId) return@mutate
+            val correction = PhotoAssociationCorrection(newId(), photo.corrections.lastOrNull()?.newParcel ?: photo.original,
+                target, System.currentTimeMillis())
+            val updated = update("photos", rowOf("entry_id" to targetEntryId, "inspection_id" to inspectionId,
+                "sort_order" to nextPhotoOrder(inspectionId, targetEntryId),
+                "association_corrections" to (photo.corrections + correction).encodeCorrections()), "id = ?", arrayOf(photoId))
+            check(updated == 1)
         }
     }
 
@@ -406,9 +492,69 @@ private fun SQLiteDatabase.findEntry(parcel: SurveyParcel, inspectionId: String?
     return ids.firstOrNull()
 }
 
-private fun SQLiteDatabase.link(inspectionId: String, entryId: String) {
-    insertWithOnConflict("inspection_entries", null, rowOf("inspection_id" to inspectionId, "entry_id" to entryId), SQLiteDatabase.CONFLICT_IGNORE)
+private fun SQLiteDatabase.link(inspectionId: String, entryId: String, notes: String = "") {
+    insertWithOnConflict("inspection_entries", null, rowOf("inspection_id" to inspectionId, "entry_id" to entryId, "notes" to notes),
+        SQLiteDatabase.CONFLICT_IGNORE)
 }
+
+private fun SQLiteDatabase.inspectionParcel(inspectionId: String, entryId: String): SurveyParcel? = rows("""
+    SELECT entries.parcel FROM entries JOIN inspection_entries ON entry_id = entries.id
+    WHERE inspection_id = ? AND entries.id = ?
+""".trimIndent(), arrayOf(inspectionId, entryId)) { it.parcel() }.singleOrNull()
+
+private fun SQLiteDatabase.findInspectionEntry(inspectionId: String, parcel: SurveyParcel): String? {
+    val candidates = rows("""
+        SELECT entries.id, entries.parcel FROM entries JOIN inspection_entries ON entry_id = entries.id
+        WHERE inspection_id = ? AND municipality_code = ? ORDER BY created_at DESC, entries.id
+    """.trimIndent(), arrayOf(inspectionId, parcel.cadastralCode)) { it.text("id") to requireNotNull(it.parcel()) }
+    val exact = candidates.firstOrNull { (_, saved) -> parcel.sameFeature(saved) }
+    if (exact != null) return exact.first
+    if (candidates.any { (_, saved) -> saved.sourceVersion == parcel.sourceVersion && parcel.sameCadastralReference(saved) }) return null
+    return candidates.singleOrNull { (_, saved) -> parcel.sameFeatureAcrossEditions(saved) }?.first
+}
+
+/** A published row within one edition, or the same cadastral reference and unchanged geometry across editions. */
+fun SurveyParcel.sameCadastralFeature(other: SurveyParcel): Boolean = sameFeature(other) || sameFeatureAcrossEditions(other)
+
+private fun SurveyParcel.sameCadastralReference(other: SurveyParcel) =
+    cadastralCode == other.cadastralCode && sheet == other.sheet && section.equals(other.section, ignoreCase = true) &&
+        parcel == other.parcel && annex == other.annex && development == other.development
+
+private fun SurveyParcel.sameFeatureAcrossEditions(other: SurveyParcel): Boolean {
+    if (sourceVersion == other.sourceVersion || !sameCadastralReference(other)) return false
+    // Catasto Data can repeat the full printed reference. Match across revisions only with unchanged geometry.
+    val geometry = geometryGeoJson?.let(::geometryIdentity) ?: return false
+    return geometry == other.geometryGeoJson?.let(::geometryIdentity)
+}
+
+private fun geometryIdentity(raw: String): String = JSONObject(raw).let { document ->
+    val geometry = if (document.getString("type") == "Feature") document.getJSONObject("geometry") else document
+    geometry.getString("type") + geometry.getJSONArray("coordinates").toString()
+}
+
+private data class EntrySnapshot(val parcel: SurveyParcel, val origin: SurveyOrigin, val fix: SurveyFix?)
+
+private data class PhotoAssociation(val entryId: String?, val original: SurveyParcel?, val corrections: List<PhotoAssociationCorrection>)
+
+private fun SQLiteDatabase.photoGroup(inspectionId: String?, entryId: String?): List<Pair<String, Long>> {
+    val inspection = if (inspectionId == null) "inspection_id IS NULL" else if (entryId == null) "inspection_id = ?"
+    else "(inspection_id = ? OR inspection_id IS NULL)"
+    val entry = when {
+        entryId != null -> "entry_id = ?"
+        inspectionId == null -> "entry_id IS NULL"
+        else -> """
+            NOT EXISTS (SELECT 1 FROM inspection_entries
+                WHERE inspection_entries.inspection_id = photos.inspection_id AND inspection_entries.entry_id = photos.entry_id)
+        """.trimIndent()
+    }
+    return rows("SELECT id, sort_order FROM photos WHERE $inspection AND $entry", listOfNotNull(inspectionId, entryId).toTypedArray()) {
+        it.text("id") to it.number("sort_order")
+    }
+}
+
+private fun SQLiteDatabase.nextPhotoOrder(inspectionId: String?, entryId: String?) =
+    (photoGroup(inspectionId, entryId).maxOfOrNull { it.second } ?: -1).coerceAtMost(Long.MAX_VALUE - 1) + 1
+
 
 private fun SQLiteDatabase.scheduleRemoval(id: String) {
     insertWithOnConflict("media_cleanup", null, rowOf("id" to id), SQLiteDatabase.CONFLICT_IGNORE)

@@ -14,7 +14,10 @@ data class ReportConfig(
     val logo: ReportImage? = null,
     val sections: ReportSections = ReportSections(),
     val office: String = "",
+    val photoLayout: ReportPhotoLayout = ReportPhotoLayout.ONE_PER_ROW,
 )
+
+enum class ReportPhotoLayout { ONE_PER_ROW, TWO_PER_ROW, FULL_PAGE }
 
 data class ReportSections(
     val cartography: Boolean = true,
@@ -39,6 +42,8 @@ data class ReportPayload(
     val inspectionDate: Instant? = null,
     val category: String? = null,
     val operator: ReportOperator? = null,
+    val conclusions: String? = null,
+    val suggestedInterventions: String? = null,
 )
 
 data class ReportOperator(
@@ -87,6 +92,8 @@ data class ReportImage(
     val captureAccuracyMeters: Double? = null,
     val selectionCoordinate: Coordinate? = null,
     val selectionAccuracyMeters: Double? = null,
+    /** A recent satellite fix recorded independently immediately before opening the camera. */
+    val preCaptureGps: ReportGps? = null,
     val open: () -> InputStream,
 )
 

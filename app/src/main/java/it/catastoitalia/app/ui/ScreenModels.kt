@@ -135,6 +135,9 @@ data class ScreenState(
     val roadMapDownloadProgress: Float? = null,
     val message: String? = null,
     val survey: SurveyState = SurveyState(),
+    val activeInspection: ActiveInspection? = null,
+    val inspectionOffer: InspectionParcelOffer? = null,
+    val inspectionPhotoIds: List<String> = emptyList(),
 )
 
 data class ScreenActions(
@@ -172,4 +175,10 @@ data class ScreenActions(
     val onDeleteDownload: (DownloadTarget) -> Unit = {},
     val onMessageShown: () -> Unit = {},
     val survey: SurveyActions = SurveyActions(),
+    val onInspectionMapVisible: (Boolean) -> Unit = {},
+    val onInspectionTracking: (Boolean) -> Unit = {},
+    val onUseActiveInspectionParcel: (ParcelInfo, ParcelOrigin) -> Unit = { _, _ -> },
+    val onAcceptInspectionOffer: (Boolean) -> Unit = {},
+    val onDismissInspectionOffer: () -> Unit = {},
+    val onCloseInspectionPhoto: () -> Unit = {},
 )

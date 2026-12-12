@@ -29,6 +29,8 @@ internal fun SurveyArchive(
     onAddParcelToInspection: (String) -> Unit,
     onReport: (ReportTarget) -> Unit,
     readOnly: Boolean = false,
+    openInspectionId: String? = null,
+    onInspectionOpened: () -> Unit = {},
 ) {
     var inspections by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -43,6 +45,14 @@ internal fun SurveyArchive(
     var showFilters by rememberSaveable { mutableStateOf(false) }
     var selectedParcelId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedInspectionId by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(openInspectionId) {
+        if (openInspectionId != null) {
+            inspections = true
+            selectedParcelId = null
+            selectedInspectionId = openInspectionId
+            onInspectionOpened()
+        }
+    }
     var editingInspection by remember { mutableStateOf(false) }
     val selectedParcel = state.savedParcels.firstOrNull { it.id == selectedParcelId }
     val selectedInspection = state.inspections.firstOrNull { it.id == selectedInspectionId }
@@ -69,6 +79,8 @@ internal fun SurveyArchive(
             onReport = onReport,
             readOnly = readOnly,
             zipState = state.inspectionZip,
+            activeInspectionId = state.activeInspectionId,
+            activeInspectionPaused = state.activeInspectionPaused,
         )
         else -> {
             val words = remember(query) { query.trim().split(Regex("\\s+")).filter { it.isNotBlank() } }
@@ -88,8 +100,11 @@ internal fun SurveyArchive(
                         (parcelOrigin == null || inspection.parcels.any { it.reference.origin == parcelOrigin }) &&
                         filters.matches(inspection) &&
                         listOfNotNull(inspection.details.title, inspection.details.description, inspection.details.notes,
+                            inspection.details.suggestedInterventions,
                             dateLabel(inspection.details.date), inspection.details.category?.name, inspection.operatorLabel())
-                            .plus(inspection.references().map { it.keywords() }.toList()).matches(words)
+                            .plus(inspection.references().map { it.keywords() }.toList())
+                            .plus(inspection.parcels.map { it.notes })
+                            .plus(inspection.photos.flatMap { listOf(it.description, it.notes) }).matches(words)
                 }
             }
             PageList {
@@ -155,7 +170,9 @@ internal fun SurveyArchive(
                             Icons.Outlined.FolderOpen,
                             inspection.details.title,
                             listOfNotNull(dateLabel(inspection.details.date), inspection.details.category?.name,
-                                "${inspection.parcels.size} mappali · ${inspection.photos.size} foto").joinToString(" · "),
+                                "${inspection.parcels.size} mappali · ${inspection.photos.size} foto",
+                                if (state.activeInspectionId != inspection.id) null
+                                else if (state.activeInspectionPaused) "In pausa" else "In corso").joinToString(" · "),
                             inspection.details.description,
                             onOpen = { selectedInspectionId = inspection.id },
                         )
@@ -253,7 +270,7 @@ internal data class InspectionArchiveOptions(
 )
 
 private fun InspectionInfo.references(): Sequence<RecordedParcel> =
-    parcels.asSequence().map { it.reference } + photos.asSequence().map { it.reference }
+    parcels.asSequence().map { it.reference } + photos.asSequence().mapNotNull { it.reference }
 
 private fun InspectionInfo.municipalities(): Sequence<String> = references().map { it.parcel }.map { parcel ->
     val province = parcel.provinceCode?.takeIf(String::isNotBlank)?.let { " ($it)" }.orEmpty()
@@ -314,9 +331,9 @@ internal fun dateLabel(date: LocalDate): String = dateFormatter.format(date)
 internal fun timeLabel(epochMillis: Long): String = dateTimeFormatter.format(Instant.ofEpochMilli(epochMillis))
 
 @Composable
-internal fun ReferenceDetails(reference: RecordedParcel) {
+internal fun ReferenceDetails(reference: RecordedParcel, showTitle: Boolean = true, fixLabel: String = "GPS della selezione") {
     val parcel = reference.parcel
-    Text("Particella ${parcel.parcel} · ${parcelSummary(parcel)}", style = MaterialTheme.typography.titleMedium)
+    if (showTitle) Text("Particella ${parcel.parcel} · ${parcelSummary(parcel)}", style = MaterialTheme.typography.titleMedium)
     parcel.reference?.takeIf { it.isNotBlank() }?.let { Text("Riferimento $it") }
     Text(reference.origin.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
     Text("Registrato il ${timeLabel(reference.recordedAtMillis)}", style = MaterialTheme.typography.bodySmall)
@@ -328,7 +345,7 @@ internal fun ReferenceDetails(reference: RecordedParcel) {
     }
     parcel.areaSquareMetres?.let { Text("Superficie geometrica ${metric(it)} m²", style = MaterialTheme.typography.bodySmall) }
     parcel.perimeterMetres?.let { Text("Perimetro ${metric(it)} m", style = MaterialTheme.typography.bodySmall) }
-    reference.fix?.let { FixDetails("GPS della selezione", it) }
+    reference.fix?.let { FixDetails(fixLabel, it) }
 }
 
 @Composable

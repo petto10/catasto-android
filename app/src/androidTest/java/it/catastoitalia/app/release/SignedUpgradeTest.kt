@@ -10,6 +10,8 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import it.catastoitalia.app.CustomCategoryStore
+import it.catastoitalia.app.OperatorProfileStore
 import it.catastoitalia.app.ReportDefaultsStore
 import it.catastoitalia.app.SurveyCoordinator
 import it.catastoitalia.app.SurveyEvent
@@ -24,12 +26,15 @@ import it.catastoitalia.cadastre.Parcel
 import it.catastoitalia.cadastre.ParcelQuery
 import it.catastoitalia.packages.MunicipalityId
 import it.catastoitalia.packages.OfflinePackages
+import it.catastoitalia.survey.InspectionCategory
+import it.catastoitalia.survey.OperatorProfile
 import it.catastoitalia.survey.SurveyFilter
 import it.catastoitalia.survey.SurveyFix
 import it.catastoitalia.survey.SurveyOrigin
 import it.catastoitalia.survey.SurveyStore
 import java.io.File
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +56,8 @@ import org.junit.runner.RunWith
 class SignedUpgradeTest {
     private val bizzarone = MunicipalityId("lombardia", "CO", "A898")
     private val parcelReference = "A898_000400.1"
+    private val operator = OperatorProfile(fullName = "Rilevatore di archivio", qualification = "Geometra", organization = "Comune di Bizzarone")
+    private val categoryName = "Verifica mappali di archivio"
     private val defaults = ReportDefaults(
         title = "Relazione verificata",
         header = "Servizio catastale",
@@ -65,30 +72,31 @@ class SignedUpgradeTest {
         val phase = InstrumentationRegistry.getArguments().getString("upgradePhase")
         assumeTrue(phase == "verify" || phase == "restart")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertEquals(5L, versionCode(context))
+        assertEquals(6L, versionCode(context))
         assertNull(context.getSystemService(ConnectivityManager::class.java).activeNetwork)
         val marker = context.filesDir.resolve("upgrade-check.json")
         assertTrue("Marker del confronto assente dopo l’aggiornamento", marker.isFile)
         val previous = JSONObject(marker.readText())
         val survey = previous.getJSONObject("survey")
         val reportSettings = ReportDefaultsStore(context)
-        val terms = TermsAcceptanceStore(context)
+        val acceptance = requireNotNull(TermsAcceptanceStore(context).readCurrent())
+        assertEquals("2.0", acceptance.version)
+        assertEquals(previous.getLong("baselineTermsAt"), acceptance.acceptedAtMillis)
         assertEquals(survey.getString("logoSha256"), reportSettings.logo.sha256())
         val configuredIdentity = defaults.options().rightsIdentity(reportSettings.logo)
         assertEquals(defaults, reportSettings.read())
         assertTrue(!reportSettings.requiresRights(configuredIdentity))
+        assertEquals(operator, OperatorProfileStore(context).effective())
+        assertEquals(survey.getString("categoryId"), CustomCategoryStore(context).categories().single { it.name == categoryName }.id)
+        val updatePreferences = context.getSharedPreferences("app-updates", Context.MODE_PRIVATE)
+        assertTrue(updatePreferences.contains("automatic") && !updatePreferences.getBoolean("automatic", true))
+        assertTrue(updatePreferences.contains("wifi_only") && !updatePreferences.getBoolean("wifi_only", true))
 
         if (phase == "restart") {
-            assertEquals(previous.getLong("termsAt"), terms.readCurrent()?.acceptedAtMillis)
             verifyDefaultLogoInNewPdf(context, reportSettings.read(), survey.getString("entryId"))
         } else {
-            assertNull("La versione precedente richiede l’accettazione delle nuove condizioni", terms.readCurrent())
-            val savedTerms = context.getSharedPreferences("terms_acceptance", Context.MODE_PRIVATE)
-            assertEquals("1.0", savedTerms.getString("version", null))
-            assertEquals(previous.getLong("baselineTermsAt"), savedTerms.getLong("accepted_at", 0L))
             val parcel = verifyGeodataAndPreferences(context, previous)
             verifySurvey(context, parcel, survey)
-            marker.writeText(previous.put("termsAt", terms.accept().acceptedAtMillis).toString())
         }
     }
 
@@ -112,7 +120,7 @@ class SignedUpgradeTest {
                     val image = Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
                     try {
                         page.render(image, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        // The v0.2.1 baseline logo is the solid blue JPEG used to verify photo persistence.
+                        // The baseline logo uses the blue camera fixture.
                         val logo = image.getPixel(60, 48)
                         assertTrue("Logo predefinito assente dalla nuova relazione", Color.blue(logo) > 200 && Color.red(logo) < 40)
                     } finally {
@@ -158,10 +166,10 @@ class SignedUpgradeTest {
             store.inspections.first { rows -> rows.any { it.id == previous.getString("inspectionId") } }
         }.single { it.id == previous.getString("inspectionId") }
         assertEquals("Sopralluogo di prova", survey.title)
-        assertEquals("Archivio 0.2", survey.description)
+        assertEquals("Archivio 0.3", survey.description)
         assertEquals("Nota del sopralluogo", survey.notes)
-        assertNull(survey.operator)
-        assertNull(survey.category)
+        assertEquals(operator, survey.operator)
+        assertEquals(InspectionCategory(previous.getString("categoryId"), categoryName), survey.category)
         val entry = survey.entries.single()
         assertEquals(previous.getString("entryId"), entry.id)
         assertEquals("Mappale archiviato", entry.title)
@@ -193,13 +201,20 @@ class SignedUpgradeTest {
         assertEquals(SurveyFix(previous.getDouble("shotLatitude"), previous.getDouble("shotLongitude"),
             null, previous.getLong("shotAt")), photo.shotFix)
         assertNotEquals(photo.selectionFix?.latitude, photo.shotFix?.latitude)
+        assertNull(photo.operatorFix)
+        assertEquals(photo.parcel, photo.currentParcel)
+        assertTrue(photo.associationCorrections.isEmpty())
         assertEquals(previous.getString("originalSha256"), store.fileForOriginal(photo).sha256())
         assertEquals(previous.getString("stampedSha256"), store.fileForStamped(photo).sha256())
-        val pdf = checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)).resolve("sopralluogo-upgrade.pdf")
+        val documents = checkNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS))
+        val pdf = documents.resolve("sopralluogo-upgrade.pdf")
         assertEquals(previous.getString("reportSha256"), pdf.sha256())
         ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
             PdfRenderer(descriptor).use { renderer -> assertTrue(renderer.pageCount > 0) }
         }
+        val docx = documents.resolve("sopralluogo-upgrade.docx")
+        assertEquals(previous.getString("wordSha256"), docx.sha256())
+        ZipFile(docx).use { assertTrue(it.getEntry("word/document.xml") != null) }
     }
 
     @Suppress("DEPRECATION")
